@@ -1,4 +1,4 @@
-import { Notice, Plugin, TFile, TFolder, WorkspaceLeaf, debounce } from 'obsidian';
+import { MarkdownView, Notice, Plugin, TFile, TFolder, WorkspaceLeaf, debounce } from 'obsidian';
 import { DEFAULT_SETTINGS, resolveActive, type VoiceAloudSettings } from './core/accounts';
 import {
   NoteHighlighter,
@@ -24,6 +24,7 @@ import { randomId } from './util/hash';
 import { t } from './i18n';
 import { PlayerPanelView, VIEW_TYPE_VOICE_ALOUD, type PlayerPanelHost } from './ui/player-view';
 import { PregenQueueView, VIEW_TYPE_VOICE_ALOUD_QUEUE } from './ui/queue-view';
+import { QuickButtons } from './ui/quick-buttons';
 import { VoiceAloudSettingTab } from './ui/settings-tab';
 
 /** data.json 顶层形态：设置字段 + 队列持久化（pregenQueue）。 */
@@ -43,7 +44,15 @@ export default class VoiceAloudPlugin extends Plugin {
   /** 用户点击朗读的那一处 span（单元匹配时直接用它做高亮，避免上下文反推失准） */
   private clickedHighlight: { unitIndex: number; el: HTMLElement } | null = null;
   private activeFile: TFile | null = null;
+  /** 播放器当前句子集对应的笔记：activeFile 先变、句子集后到，两者要分开记。 */
+  private unitsFile: TFile | null = null;
+  /** reloadActive 序号：快速切笔记时丢弃过期的异步结果，避免旧句子集覆盖新笔记。 */
+  private reloadSeq = 0;
   private panelHost!: PlayerPanelHost;
+  private statusButtons!: QuickButtons;
+  /** 移动端没有状态栏：同一组按钮另放一份到右下角悬浮条（桌面端由 CSS 隐藏）。 */
+  private mobileBarEl: HTMLElement | null = null;
+  private mobileButtons!: QuickButtons;
   private queueWasRunning = false;
   private wasPlaybackActive = false;
   private persistQueueDebounced = debounce(
@@ -204,10 +213,24 @@ export default class VoiceAloudPlugin extends Plugin {
       },
     };
 
+    // 播放/暂停 + 点读模式：桌面端放状态栏；移动端状态栏是隐藏的，另放一份到右下角悬浮条
+    const quickHost = {
+      isPointReadActive: () => this.pointRead?.active ?? false,
+      togglePlay: () => void this.togglePlayFromStatusBar(),
+      togglePointRead: () => void this.togglePointRead(),
+    };
+    this.statusButtons = new QuickButtons(this.addStatusBarItem(), this.player, quickHost);
+    this.mobileBarEl = document.body.createDiv('va-mobile-bar');
+    this.mobileButtons = new QuickButtons(this.mobileBarEl, this.player, quickHost);
+    this.setQuickButtonsVisible(this.settings.quickActions);
+    this.watchMobileChrome();
+
     this.pointRead = new PointReadMode(this, {
       onChange: (active) => {
         new Notice(active ? t('player.point-read-on') : t('player.point-read-off'));
         this.refreshPlayerViews();
+        // 状态栏/悬浮条的点读按钮要同步高亮与文案（自动退出时也走这里）
+        this.syncQuickButtons();
       },
     });
 
@@ -395,6 +418,7 @@ export default class VoiceAloudPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on('file-open', (file) => {
         void this.reloadActive(file);
+        this.refreshMobileBarVisibility();
       }),
     );
     // 布局变化（切视图/切阅读模式/开新窗格）后补包装 + 点读模式退出检测
@@ -409,6 +433,7 @@ export default class VoiceAloudPlugin extends Plugin {
       this.app.workspace.on('active-leaf-change', () => {
         this.pointRead.handleContextChange();
         wrapDebounced();
+        this.refreshMobileBarVisibility();
       }),
     );
     const reloadChanged = debounce(
@@ -440,12 +465,89 @@ export default class VoiceAloudPlugin extends Plugin {
 
     this.app.workspace.onLayoutReady(() => {
       void this.reloadActive(this.app.workspace.getActiveFile());
+      this.syncQuickButtons();
+      this.refreshMobileBarVisibility();
       if (this.queueWasRunning && this.settings.autoResumeQueue) this.queue.start();
     });
   }
 
   async togglePointRead(): Promise<void> {
     await this.pointRead.toggle();
+  }
+
+  /** 设置里的状态栏开关：显示/隐藏播放与点读快捷按钮（状态栏与移动端悬浮条一起管）。 */
+  refreshStatusActions(): void {
+    this.setQuickButtonsVisible(this.settings.quickActions);
+  }
+
+  private setQuickButtonsVisible(visible: boolean): void {
+    this.statusButtons?.setVisible(visible);
+    this.refreshMobileBarVisibility();
+  }
+
+  /** 移动端悬浮条只停在笔记页：空标签页、设置/面板等视图上不悬浮。 */
+  private refreshMobileBarVisibility(): void {
+    if (!this.mobileButtons) return;
+    const onNote = !!this.app.workspace.getActiveViewOfType(MarkdownView);
+    this.mobileButtons.setVisible(this.settings.quickActions && onNote);
+    this.updateMobileBarOffset();
+  }
+
+  /**
+   * 移动端底部导航栏会随滚动弹出，编辑时还有底部工具栏：它们出现时把悬浮条整体抬高到上方，
+   * 而不是隐藏（导航栏常显时也能继续用）。
+   */
+  private updateMobileBarOffset(): void {
+    if (!this.mobileBarEl) return;
+    let lift = 0;
+    if (document.body.classList.contains('is-mobile')) {
+      const nav = document.querySelector<HTMLElement>('.mobile-navbar');
+      if (nav && !document.body.classList.contains('is-hidden-nav')) {
+        const style = getComputedStyle(nav);
+        if (style.display !== 'none') {
+          const margin = parseFloat(style.marginBottom) || 0;
+          lift = Math.max(lift, nav.offsetHeight + margin + 10);
+        }
+      }
+      const toolbar = document.querySelector<HTMLElement>('.mobile-toolbar');
+      if (toolbar) {
+        const style = getComputedStyle(toolbar);
+        if (style.display !== 'none' && style.visibility !== 'hidden') {
+          lift = Math.max(lift, toolbar.offsetHeight + 10);
+        }
+      }
+    }
+    this.mobileBarEl.style.setProperty('--va-mobile-lift', `${Math.max(0, Math.round(lift))}px`);
+  }
+
+  /** 盯住移动端底部栏的显隐：body 类变化立即响应，滚动手势兜底，低频轮询防止动画结束后不恢复。 */
+  private watchMobileChrome(): void {
+    if (!document.body.classList.contains('is-mobile')) return;
+    const update = (): void => this.refreshMobileBarVisibility();
+    const observer = new MutationObserver(update);
+    observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    this.register(() => observer.disconnect());
+    this.registerDomEvent(document, 'scroll', update, { capture: true, passive: true });
+    this.registerDomEvent(window, 'resize', update);
+    this.registerInterval(window.setInterval(update, 600));
+  }
+
+  /** 状态栏与移动端悬浮条共用一份状态，任何一处变化都要一起刷新。 */
+  private syncQuickButtons(): void {
+    this.statusButtons?.sync();
+    this.mobileButtons?.sync();
+  }
+
+  /** 状态栏「播放/暂停」：作用于当前活动笔记，必要时先加载它的句子集。 */
+  private async togglePlayFromStatusBar(): Promise<void> {
+    const file = this.app.workspace.getActiveFile();
+    if (!file || file.extension !== 'md') {
+      new Notice(t('player.no-content'));
+      return;
+    }
+    if (this.unitsFile !== file) await this.reloadActive(file);
+    if (this.player.isPlaying()) this.player.pause();
+    else this.player.play();
   }
 
   async activateView(): Promise<void> {
@@ -530,6 +632,9 @@ export default class VoiceAloudPlugin extends Plugin {
   }
 
   private async reloadActive(file: TFile | null): Promise<void> {
+    // 切笔记时事件与「悬浮按钮点击」可能各触发一次 reload：序号大的胜出，
+    // 过期的异步结果直接丢弃（否则旧笔记的句子集会覆盖新笔记，甚至打断刚开始的播放）
+    const seq = ++this.reloadSeq;
     this.activeFile = file;
     let md: string | null = null;
     if (file && file.extension === 'md') {
@@ -550,7 +655,9 @@ export default class VoiceAloudPlugin extends Plugin {
             tables: this.settings.readTables,
           })
         : [];
+    if (seq !== this.reloadSeq) return; // 更新的 reload 已接管
     this.unitIndex = new UnitIndex(units);
+    this.unitsFile = file;
     // 句子集换了（换笔记 / 开关代码或表格）：点击处记录的单元下标已失效，清掉
     this.clickedHighlight = null;
     this.player.setNote(units, { title: file?.basename ?? '', path: file?.path ?? null });
@@ -590,13 +697,7 @@ export default class VoiceAloudPlugin extends Plugin {
     const clicked = this.clickedHighlight;
     const explicit = clicked && clicked.unitIndex === i ? clicked.el : null;
     if (clicked && clicked.unitIndex !== i) this.clickedHighlight = null;
-    this.highlighter.setActive(
-      unit.id,
-      this.settings.followRead,
-      unit.occurrence,
-      ctx,
-      explicit,
-    );
+    this.highlighter.setActive(unit.id, this.settings.followRead, unit.occurrence, ctx, explicit);
   }
 
   /** 实机诊断：用当前账号合成一句，返回完整错误信息（含堆栈）。 */
@@ -663,6 +764,9 @@ export default class VoiceAloudPlugin extends Plugin {
   }
 
   override onunload(): void {
+    this.statusButtons?.dispose();
+    this.mobileButtons?.dispose();
+    this.mobileBarEl?.remove();
     this.queue.dispose();
     this.persistQueueDebounced.cancel();
     void this.saveData(this.buildPersistedData());

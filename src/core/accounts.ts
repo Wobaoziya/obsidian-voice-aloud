@@ -24,6 +24,8 @@ export interface VoiceAloudSettings {
   readCodeBlocks: boolean;
   /** 阅读表格：开启后逐格朗读表格内容（跳过分隔行）；关闭时跳过（默认）。 */
   readTables: boolean;
+  /** 笔记右下角悬浮快捷按钮（开始播放 / 上一句 / 下一句 / 打开面板）。 */
+  quickActions: boolean;
 }
 
 export const DEFAULT_SETTINGS: VoiceAloudSettings = {
@@ -39,6 +41,7 @@ export const DEFAULT_SETTINGS: VoiceAloudSettings = {
   queueNotify: true,
   readCodeBlocks: false,
   readTables: false,
+  quickActions: true,
 };
 
 export interface ResolvedVoice {

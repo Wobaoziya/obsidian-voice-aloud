@@ -109,11 +109,21 @@ export const zh: Record<string, string> = {
   'queue.not-pregeneratable': '当前账号的供应商不支持预生成',
   'queue.no-note': '当前没有打开的笔记',
 
+  // ===== 状态栏快捷按钮 =====
+  'status-actions.play': '开始播放',
+  'status-actions.resume': '继续播放',
+  'status-actions.pause': '暂停',
+  'status-actions.synthesizing': '合成中…',
+  'status-actions.point-read': '点读模式',
+  'status-actions.point-read-on': '退出点读模式',
+
   // ===== 设置 =====
   'settings.playback': '播放',
   'settings.skip-back': '回退秒数',
   'settings.skip-back-desc': '「回退」按钮/命令回退的秒数（1–60）',
   'settings.skip-back-value': '当前 {n} 秒',
+  'settings.quick-actions': '状态栏快捷按钮',
+  'settings.quick-actions-desc': '在底部状态栏显示「播放/暂停」和「点读模式」两个按钮。',
   'settings.default-voice': '默认音色',
   'settings.accounts': '语音服务账号',
   'settings.accounts-desc':

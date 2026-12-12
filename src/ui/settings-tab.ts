@@ -11,6 +11,8 @@ export interface SettingsTabHost {
   saveSettings(): Promise<void>;
   storage: AudioStorage;
   refreshPlayerViews(): void;
+  /** 设置变更后显示/隐藏状态栏快捷按钮。 */
+  refreshStatusActions(): void;
   /** 账号增删改后通知队列（账号不存在 → 任务过期）。 */
   onAccountsChanged(): void;
 }
@@ -61,6 +63,17 @@ export class VoiceAloudSettingTab extends PluginSettingTab {
             await this.host.saveSettings();
             this.host.refreshPlayerViews();
           }),
+      );
+
+    new Setting(root)
+      .setName(t('settings.quick-actions'))
+      .setDesc(t('settings.quick-actions-desc'))
+      .addToggle((tg) =>
+        tg.setValue(this.host.settings.quickActions).onChange(async (v) => {
+          this.host.settings.quickActions = v;
+          await this.host.saveSettings();
+          this.host.refreshStatusActions();
+        }),
       );
   }
 
