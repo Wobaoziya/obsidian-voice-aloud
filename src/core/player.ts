@@ -44,6 +44,8 @@ export interface PlayerDeps {
   onResumePointsChange?(): void;
   /** 已配置的 Android 朗读桥账号（用于把 MiMo 等在线朗读交给原生前台服务）。 */
   getBridgeAccount?(): TtsAccountConfig | null;
+  /** 写入插件诊断日志（不包含 API Key 等敏感值）。 */
+  logDiagnostic?(message: string): void;
 }
 
 /** 播放时向后预取的句数：屏幕熄灭后仍能连续播完已备好的音频。 */
@@ -120,6 +122,7 @@ export class Player {
   private bridgeIdlePolls = 0;
   private bridgeErrors = 0;
   private bridgeLastError = '';
+  private bridgeLastLoggedSignature = '';
 
   private stateListeners = new Set<(s: PlayerState) => void>();
   private currentListeners = new Set<(unit: ReadingUnit | null) => void>();
@@ -133,6 +136,10 @@ export class Player {
       next: () => this.next(),
       seekBack: () => this.seekBack(),
     });
+  }
+
+  private log(message: string): void {
+    this.deps.logDiagnostic?.(message);
   }
 
   /** 多订阅者：面板、正文高亮器各自订阅，互不覆盖。 */
@@ -246,6 +253,9 @@ export class Player {
   async suspend(): Promise<void> {
     // 朗读桥在原生端跑，进度可能领先于上次轮询；暂停前先同步一次
     if (this.bridgeActive) await this.refreshBridgePosition();
+    this.log(
+      `suspend continuous=${this.continuous} bridge=${this.bridgeActive} idx=${this.curIdx} state=${JSON.stringify(this.getState())}`,
+    );
     if (this.continuous) this.syncContinuousPosition();
     const unit = this.currentUnit();
     const path = this.notePath;
@@ -509,6 +519,9 @@ export class Player {
       });
       this.audio.addEventListener('waiting', () => {
         if (!this.continuous || !this.playingFlag || this.pausedFlag) return;
+        this.log(
+          `audio waiting idx=${this.curIdx} segments=${this.mseSegments.length}/${this.units.length} time=${this.audio?.currentTime.toFixed(1) ?? ''}`,
+        );
         this.loadingFlag = true;
         this.emit();
       });
@@ -600,9 +613,12 @@ export class Player {
         return url;
       } catch (e) {
         lastError = e;
+        const msg = e instanceof Error ? e.message : String(e);
+        this.log(`synth attempt failed attempt=${attempt + 1} textLen=${text.length}: ${msg}`);
         if (attempt === 0) await new Promise((resolve) => window.setTimeout(resolve, 800));
       }
     }
+    this.log(`synth failed after retries textLen=${text.length}`);
     throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
 
@@ -743,6 +759,9 @@ export class Player {
         if (myGen !== this.gen || !this.continuous) return;
         const msg = e instanceof Error ? e.message : String(e);
         console.error('[voice-aloud] continuous append failed:', e);
+        this.log(
+          `mse append failed idx=${idx} segments=${this.mseSegments.length}/${this.units.length}: ${msg}`,
+        );
         new Notice(`${t('player.tts-failed')}：${msg.slice(0, 160)}`);
         this.stop();
         return;
@@ -834,12 +853,16 @@ export class Player {
     // 因此移动端先把整段剩余音频全部追加进同一个 MediaSource，再开始播放；
     // 这样屏幕熄灭后音频管线不依赖 JS 也能一直读到结尾。
     if (this.units.length - i > 8) {
+      this.log(`mse prebuffer start idx=${i} remaining=${this.units.length - i}`);
       new Notice(t('player.preparing', { total: this.units.length - i }));
     }
     this.prefetchAhead(i);
     await this.appendContinuousRest(i + 1, myGen);
     if (myGen !== this.gen) return true;
     if (!this.continuous) return true;
+    this.log(
+      `mse prebuffer complete idx=${i} segments=${this.mseSegments.length}/${this.units.length} duration=${this.mseDuration.toFixed(1)}s`,
+    );
     this.loadingFlag = false;
     this.emit();
 
@@ -851,6 +874,7 @@ export class Player {
     audio.playbackRate = rate;
     void audio.play().catch((e) => {
       console.warn('[voice-aloud] audio.play failed:', e);
+      this.log(`audio.play failed idx=${i}: ${String(e)}`);
       if (myGen === this.gen && document.visibilityState === 'visible') {
         new Notice(`${t('player.play-failed')}：${String(e).slice(0, 120)}`);
       }
@@ -871,7 +895,9 @@ export class Player {
     this.bridgeIdlePolls = 0;
     this.bridgeErrors = 0;
     this.bridgeLastError = '';
+    this.bridgeLastLoggedSignature = '';
     this.bridgePollBusy = false;
+    if (wasActive) this.log(`bridge session cleared stop=${sendStop}`);
     if (sendStop && wasActive && account) {
       void bridgeControl(account, 'stop').catch((e) => {
         console.warn('[voice-aloud] bridge stop failed:', e);
@@ -885,7 +911,9 @@ export class Player {
     try {
       await bridgeControl(account, action);
     } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
       console.warn('[voice-aloud] bridge control failed:', e);
+      this.log(`bridge control failed action=${action}: ${msg}`);
       if (this.bridgeActive) new Notice(t('account.bridge-unavailable'));
     }
   }
@@ -919,6 +947,9 @@ export class Player {
           style: voiceAccount.extra?.['style'] ?? '',
         };
       }
+      this.log(
+        `bridge play request mode=${mode} start=${i} total=${this.units.length} rate=${rate} bridge=${bridgeAuth.id} voiceAccount=${voiceAccount.id}${request.mimo ? ` mimoHost=${request.mimo.host} mimoModel=${request.mimo.model} mimoVoice=${request.mimo.voice} keyLen=${request.mimo.key.length}` : ''}`,
+      );
       await bridgePlay(bridgeAuth, request);
       if (myGen !== this.gen) {
         void bridgeControl(bridgeAuth, 'stop').catch(() => {});
@@ -929,9 +960,11 @@ export class Player {
       this.bridgeIdlePolls = 0;
       this.bridgeErrors = 0;
       this.bridgeLastError = '';
+      this.bridgeLastLoggedSignature = '';
       this.bridgePollBusy = false;
       this.loadingFlag = false;
       this.emit();
+      this.log(`bridge play started mode=${mode} account=${bridgeAuth.id}`);
       if (this.bridgeTimer !== null) window.clearInterval(this.bridgeTimer);
       this.bridgeTimer = window.setInterval(() => {
         void this.pollBridge(myGen);
@@ -941,8 +974,10 @@ export class Player {
       if (myGen !== this.gen) return true;
       const msg = e instanceof Error ? e.message : String(e);
       console.error('[voice-aloud] bridge play failed:', e);
+      this.log(`bridge play failed mode=${mode}: ${msg}`);
       if (fallbackOnFailure) {
         void bridgeControl(bridgeAuth, 'stop').catch(() => {});
+        this.log('bridge unavailable, falling back to WebView engine');
         return false;
       }
       new Notice(`${t('account.bridge-unavailable')}：${msg.slice(0, 140)}`);
@@ -954,6 +989,13 @@ export class Player {
   private applyBridgeState(state: AndroidBridgeState, myGen: number): void {
     if (myGen !== this.gen || !this.bridgeActive) return;
     this.bridgeErrors = 0;
+    const signature = `${state.playing ? 1 : 0}/${state.paused ? 1 : 0}/${state.index}/${state.total}/${state.done ? 1 : 0}/${state.engine ?? ''}/${state.fallback ? 1 : 0}/${state.error ?? ''}`;
+    if (signature !== this.bridgeLastLoggedSignature) {
+      this.bridgeLastLoggedSignature = signature;
+      this.log(
+        `bridge state playing=${state.playing} paused=${state.paused} index=${state.index}/${state.total} done=${state.done} engine=${state.engine ?? ''} fallback=${state.fallback ? 1 : 0}${state.error ? ` error=${state.error}` : ''}`,
+      );
+    }
     if (state.error && state.error !== this.bridgeLastError) {
       this.bridgeLastError = state.error;
       new Notice(`${t('account.bridge-error')}：${state.error}`);
@@ -992,6 +1034,7 @@ export class Player {
   /** 原生端读完/外部停止后，只清理插件侧状态，不再发 /control。 */
   private finishBridgeFromNative(myGen: number): void {
     if (myGen !== this.gen || !this.bridgeActive) return;
+    this.log('bridge finished on native side');
     this.clearBridgeSession(false);
     this.stopInternal(true);
   }
@@ -1008,11 +1051,13 @@ export class Player {
     } catch (e) {
       if (myGen !== this.gen || !this.bridgeActive) return;
       this.bridgeErrors++;
+      const msg = e instanceof Error ? e.message : String(e);
       console.warn('[voice-aloud] bridge poll failed:', e);
+      this.log(`bridge poll failed count=${this.bridgeErrors}: ${msg}`);
       if (this.bridgeErrors >= 3) {
         this.clearBridgeTimer();
-        const msg = e instanceof Error ? e.message : String(e);
         new Notice(`${t('account.bridge-unavailable')}：${msg.slice(0, 140)}`);
+        this.log('bridge poll failed 3 times; stopping session');
         this.clearBridgeSession(false);
         this.stopInternal(true);
       }
@@ -1061,6 +1106,9 @@ export class Player {
 
     const { provider, account } = this.deps.getVoice();
     const rate = this.deps.getRate();
+    this.log(
+      `playIndex i=${i} provider=${provider.id} bridge=${provider.androidBridge ? 1 : 0} account=${account?.id ?? 'system'} total=${this.units.length} rate=${rate} mobile=${document.body.classList.contains('is-mobile') ? 1 : 0}`,
+    );
     if (provider.androidBridge) {
       if (!account) {
         new Notice(t('account.bridge-unavailable'));
@@ -1133,6 +1181,7 @@ export class Player {
       this.emit();
       void audio.play().catch((e) => {
         console.warn('[voice-aloud] audio.play failed:', e);
+        this.log(`audio.play failed (per-sentence) idx=${i}: ${String(e)}`);
         if (myGen === this.gen && document.visibilityState === 'visible') {
           new Notice(`${t('player.play-failed')}：${String(e).slice(0, 120)}`);
         }

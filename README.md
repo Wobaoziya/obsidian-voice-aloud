@@ -62,7 +62,7 @@ _播放面板：文件名、句数与TTS服务/音色、进度条、传输控制
 Obsidian 安卓端运行在 WebView 中，没有 Web Speech 的 `speechSynthesis`，社区插件也无法直接调用 `android.speech.tts.TextToSpeech`。要使用手机自带系统语音，需要安装一个很小的本地「朗读桥」原生辅助应用：
 
 1. 在手机安装朗读桥 APK（[作者发布页](https://github.com/Endif12/margin-tts-bridge/releases)，当前版本 1.59），打开并保持它运行。
-   - **Android 11+ 提示**：官方 1.59 的 manifest 缺少 `android.intent.action.TTS_SERVICE` 的 `<queries>` 声明，`TextToSpeech` 可能初始化失败导致系统语音无声。随本版本发布的 `margin-tts-bridge-1.59-ttsfix4.apk` 已补上这一声明并重新签名（从官方版换过来需先卸载旧朗读桥；已安装 `ttsfix`/`ttsfix2`/`ttsfix3` 的可以直接覆盖更新 `ttsfix4`，签名相同）。
+   - **Android 11+ 提示**：官方 1.59 的 manifest 缺少 `android.intent.action.TTS_SERVICE` 的 `<queries>` 声明，`TextToSpeech` 可能初始化失败导致系统语音无声。随本版本发布的 `margin-tts-bridge-1.59-ttsfix5.apk` 已补上这一声明并重新签名（从官方版换过来需先卸载旧朗读桥；已安装 `ttsfix`/`ttsfix2`/`ttsfix3`/`ttsfix4` 的可以直接覆盖更新 `ttsfix5`，签名相同）。
 2. 复制朗读桥首页显示的**配对令牌**（安装修复版后令牌会重新生成）。
 3. 打开 Voice Aloud 设置 → 语音服务账号 → 添加账号，供应商选择 **Android 系统 TTS（朗读桥）**：
    - 朗读桥地址保持默认 `http://127.0.0.1:8790`
@@ -70,9 +70,19 @@ Obsidian 安卓端运行在 WebView 中，没有 Web Speech 的 `speechSynthesis
    - 点「测试连接」确认可用
 4. 在播放面板把账号切到「Android 系统 TTS（朗读桥）」，打开笔记点播放即可。
 
-朗读桥只监听 `127.0.0.1`，由它用系统 `TextToSpeech` 播放、维持原生前台服务和通知栏；插件通过本地接口下发整篇句子并轮询当前句，因此锁屏后由原生服务继续读，不依赖插件 JS 的句间回调。原生 TTS 没有音频字节，这种模式不参与缓存、预生成和句内进度拖动；回退/快进会按上一句/下一句近似。朗读桥是第三方项目；随附的 `ttsfix4` 修复版基于其开源代码，补了 TTS 服务查询、自动停止播放、服务常驻和重启后自启动：屏幕亮着且插件停止轮询（例如关闭 Obsidian）5 秒后停止朗读，但朗读桥服务保持运行，下次打开 Obsidian 无需重新手动启动；锁屏播放不受这个心跳超时影响。
+朗读桥只监听 `127.0.0.1`，由它用系统 `TextToSpeech` 播放、维持原生前台服务和通知栏；插件通过本地接口下发整篇句子并轮询当前句，因此锁屏后由原生服务继续读，不依赖插件 JS 的句间回调。原生 TTS 没有音频字节，这种模式不参与缓存、预生成和句内进度拖动；回退/快进会按上一句/下一句近似。朗读桥是第三方项目；随附的 `ttsfix5` 修复版基于其开源代码，补了 TTS 服务查询、自动停止播放、服务常驻、重启后自启动，以及原生调试日志接口 `/debug`：屏幕亮着且插件停止轮询（例如关闭 Obsidian）5 秒后停止朗读，但朗读桥服务保持运行，下次打开 Obsidian 无需重新手动启动；锁屏播放不受这个心跳超时影响。
 
-`ttsfix4` 还给朗读桥加入了 **Xiaomi MiMo 在线合成**。实现方式：只要设置里已经有一个「Android 系统 TTS（朗读桥）」账号（地址和 token），移动端在播放面板切到现有的 Xiaomi MiMo 账号时，插件会自动把整篇句子和当前 MiMo 账号的 API Key 通过本机回环接口交给朗读桥；由朗读桥原生合成 MP3 并用前台服务播放。这样在线朗读同样不依赖 Obsidian WebView 的后台 JS，也不会出现 MediaSource 缓冲耗尽。朗读桥不可用时，插件会回退到原来的 WebView MediaSource 方案（移动端会先准备整篇音频）。朗读桥原生在线模式不经过插件的句子缓存，也不会使用插件里的预生成缓存。
+`ttsfix5` 还给朗读桥加入了 **Xiaomi MiMo 在线合成**。实现方式：只要设置里已经有一个「Android 系统 TTS（朗读桥）」账号（地址和 token），移动端在播放面板切到现有的 Xiaomi MiMo 账号时，插件会自动把整篇句子和当前 MiMo 账号的 API Key 通过本机回环接口交给朗读桥；由朗读桥原生合成 MP3 并用前台服务播放。这样在线朗读同样不依赖 Obsidian WebView 的后台 JS，也不会出现 MediaSource 缓冲耗尽。朗读桥不可用时，插件会回退到原来的 WebView MediaSource 方案（移动端会先准备整篇音频）。朗读桥原生在线模式不经过插件的句子缓存，也不会使用插件里的预生成缓存。
+
+### 诊断日志
+
+插件会把关键事件（播放请求、朗读桥状态变化、轮询失败、音频缓冲等待等）写进仓库根目录的 `VoiceAloud-diagnostics.md`，最多保留约 1500 行，不记录 API Key 或正文。复现问题后：
+
+1. 在 Obsidian 命令面板运行 **Voice Aloud: 导出诊断日志（保存并复制到剪贴板）**；
+2. 这一步会同时读取朗读桥 `/debug` 的原生日志并合并进来；
+3. 把 `VoiceAloud-diagnostics.md` 文件或剪贴板里的内容发给开发者。
+
+对应的原生侧日志包括：`/play` 请求参数、MiMo/Azure/Google 合成开始/成功/失败/重试、MediaPlayer 开始/结束/错误、系统 TTS 事件、暂停/继续/跳句/停止、客户端心跳超时停止等。
 
 ## Azure 音色清单
 

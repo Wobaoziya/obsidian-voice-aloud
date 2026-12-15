@@ -14,6 +14,7 @@ export interface AndroidBridgeState {
   done: boolean;
   error?: string;
   engine?: string;
+  fallback?: boolean;
 }
 
 export interface AndroidBridgePlayRequest {
@@ -34,6 +35,12 @@ export interface AndroidBridgePlayRequest {
 }
 
 export type AndroidBridgeControlAction = 'pause' | 'resume' | 'stop' | 'next' | 'prev';
+
+export interface AndroidBridgeLogLine {
+  seq: number;
+  t: number;
+  msg: string;
+}
 
 export function bridgeAccountUrl(account: TtsAccountConfig): string {
   const raw = (account.baseUrl || ANDROID_BRIDGE_DEFAULT_URL).trim().replace(/\/+$/, '');
@@ -101,6 +108,20 @@ export async function bridgeControl(
   http: HttpFn = defaultHttp,
 ): Promise<void> {
   await bridgeRequest(account, http, '/control', 'POST', { action });
+}
+
+export async function bridgeDebugLog(
+  account: TtsAccountConfig,
+  http: HttpFn = defaultHttp,
+): Promise<AndroidBridgeLogLine[]> {
+  const r = (await bridgeRequest(account, http, '/debug', 'GET')) as {
+    lines?: AndroidBridgeLogLine[];
+  };
+  if (!Array.isArray(r?.lines)) return [];
+  return r.lines.filter(
+    (line) =>
+      line && Number.isFinite(line.seq) && Number.isFinite(line.t) && typeof line.msg === 'string',
+  );
 }
 
 export async function bridgeHealth(
