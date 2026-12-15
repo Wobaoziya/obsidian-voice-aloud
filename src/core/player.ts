@@ -37,6 +37,13 @@ export interface PlayerDeps {
 
 /** 播放时向后预取的句数：屏幕熄灭后仍能连续播完已备好的音频。 */
 const PREFETCH_AHEAD = 4;
+const MSE_MIME = 'audio/mpeg';
+
+interface MseSegment {
+  idx: number;
+  start: number;
+  end: number;
+}
 
 /**
  * 回退 N 秒的落点计算（纯函数，便于单测）。
@@ -87,6 +94,13 @@ export class Player {
   private prefetchTasks = new Map<number, Promise<string>>();
   /** units / 停止操作会让预取结果失效。 */
   private prefetchVersion = 0;
+  /** 移动端连续播放：所有句子追加进一个 MediaSource，避免句间依赖 JS 重新起播。 */
+  private continuous = false;
+  private mediaSource: MediaSource | null = null;
+  private sourceBuffer: SourceBuffer | null = null;
+  private mediaSourceUrl: string | null = null;
+  private mseSegments: MseSegment[] = [];
+  private mseDuration = 0;
 
   private stateListeners = new Set<(s: PlayerState) => void>();
   private currentListeners = new Set<(unit: ReadingUnit | null) => void>();
@@ -118,11 +132,14 @@ export class Player {
   setNote(units: ReadingUnit[], opts: { title: string; path: string | null }): void {
     const pathChanged = this.notePath !== opts.path;
     if (this.playingFlag) this.stop();
+    else this.resetContinuous();
     this.units = units;
     this.idIndex = new Map(units.map((u, k) => [u.id, k]));
     this.noteTitle = opts.title;
     this.notePath = opts.path;
     if (pathChanged) this.curIdx = -1;
+    this.durations.clear();
+    this.pendingSeek = null;
     this.invalidatePrepared();
     this.emit();
   }
@@ -197,6 +214,7 @@ export class Player {
 
   /** 回主页/打开文件抽屉时调用：停止声音，但记住当前句，下次播放接着读。 */
   suspend(): void {
+    if (this.continuous) this.syncContinuousPosition();
     const unit = this.currentUnit();
     const path = this.notePath;
     if (unit && path) {
@@ -244,6 +262,7 @@ export class Player {
       this.audio.pause();
       this.audio.removeAttribute('src');
     }
+    this.resetContinuous();
     this.playingFlag = false;
     this.pausedFlag = false;
     this.loadingFlag = false;
@@ -270,6 +289,24 @@ export class Player {
   seekBack(): void {
     if (this.curIdx < 0) return;
     const back = this.deps.getSkipBackSeconds();
+    if (this.continuous) {
+      const a = this.audio;
+      const seg = this.segmentForCurrent();
+      if (!a || !seg) return;
+      const target = computeSeekBack(this.curIdx, a.currentTime - seg.start, back, (i) =>
+        this.durations.get(i),
+      );
+      const targetSeg = this.mseSegments.find((s) => s.idx === target.idx);
+      if (targetSeg) {
+        const dur = targetSeg.end - targetSeg.start;
+        a.currentTime = targetSeg.start + Math.min(target.offsetSec, Math.max(dur - 0.05, 0));
+        this.syncContinuousPosition();
+      } else {
+        this.pendingSeek = target.offsetSec;
+        this.playFromIndex(target.idx);
+      }
+      return;
+    }
     const target = computeSeekBack(this.curIdx, this.audio?.currentTime ?? 0, back, (i) =>
       this.durations.get(i),
     );
@@ -293,6 +330,20 @@ export class Player {
       this.next();
       return;
     }
+    if (this.continuous) {
+      const a = this.audio;
+      const seg = this.segmentForCurrent();
+      if (!a || !seg) return;
+      const fwd = this.deps.getSkipBackSeconds();
+      const dur = seg.end - seg.start;
+      const pos = a.currentTime - seg.start;
+      if (pos + fwd >= dur - 0.05) {
+        this.next();
+        return;
+      }
+      a.currentTime += fwd;
+      return;
+    }
     const a = this.audio;
     if (!a) return;
     const fwd = this.deps.getSkipBackSeconds();
@@ -307,6 +358,15 @@ export class Player {
   getPosition(): { positionSec: number; durationSec: number } | null {
     const a = this.audio;
     if (!a || this.deps.getVoice().provider.capabilities.direct) return null;
+    if (this.continuous) {
+      const seg = this.segmentForCurrent();
+      if (!seg) return null;
+      const dur = seg.end - seg.start;
+      return {
+        positionSec: Math.min(Math.max(a.currentTime - seg.start, 0), dur),
+        durationSec: dur,
+      };
+    }
     if (!isFinite(a.duration) || a.duration <= 0) return null;
     return { positionSec: a.currentTime, durationSec: a.duration };
   }
@@ -314,7 +374,15 @@ export class Player {
   /** 句内 seek（面板进度条拖动）。 */
   seekTo(sec: number): void {
     const a = this.audio;
-    if (!a || !isFinite(a.duration)) return;
+    if (!a) return;
+    if (this.continuous) {
+      const seg = this.segmentForCurrent();
+      if (!seg) return;
+      const dur = seg.end - seg.start;
+      a.currentTime = seg.start + Math.min(Math.max(sec, 0), Math.max(dur - 0.05, 0));
+      return;
+    }
+    if (!isFinite(a.duration)) return;
     a.currentTime = Math.min(Math.max(sec, 0), a.duration - 0.05);
   }
 
@@ -344,7 +412,9 @@ export class Player {
       this.audio.preload = 'auto';
       this.audio.setAttribute('playsinline', '');
       this.audio.addEventListener('ended', () => {
-        if (this.curIdx >= 0 && this.curIdx < this.units.length - 1) {
+        if (this.continuous) {
+          this.stop();
+        } else if (this.curIdx >= 0 && this.curIdx < this.units.length - 1) {
           void this.playIndex(this.curIdx + 1, this.gen);
         } else {
           this.stop();
@@ -353,6 +423,7 @@ export class Player {
       this.audio.addEventListener('loadedmetadata', () => {
         const a = this.audio;
         if (!a) return;
+        if (this.continuous) return;
         if (this.curIdx >= 0 && isFinite(a.duration)) {
           this.durations.set(this.curIdx, a.duration);
         }
@@ -365,10 +436,76 @@ export class Player {
       this.audio.addEventListener('timeupdate', () => {
         const a = this.audio;
         if (!a) return;
+        if (this.continuous) {
+          this.syncContinuousPosition();
+          return;
+        }
         updatePositionState(a.duration, a.currentTime, a.playbackRate);
+      });
+      this.audio.addEventListener('waiting', () => {
+        if (!this.continuous || !this.playingFlag || this.pausedFlag) return;
+        this.loadingFlag = true;
+        this.emit();
+      });
+      this.audio.addEventListener('playing', () => {
+        if (!this.continuous || !this.loadingFlag) return;
+        this.loadingFlag = false;
+        this.emit();
       });
     }
     return this.audio;
+  }
+
+  private canUseContinuous(): boolean {
+    if (typeof document === 'undefined' || typeof MediaSource === 'undefined') return false;
+    return document.body.classList.contains('is-mobile') && MediaSource.isTypeSupported(MSE_MIME);
+  }
+
+  /** 释放当前连续音频流（保留已预取的句子 URL）。 */
+  private resetContinuous(): void {
+    this.continuous = false;
+    this.mediaSource = null;
+    this.sourceBuffer = null;
+    if (this.mediaSourceUrl) {
+      URL.revokeObjectURL(this.mediaSourceUrl);
+      this.mediaSourceUrl = null;
+    }
+    this.mseSegments = [];
+    this.mseDuration = 0;
+  }
+
+  private segmentForCurrent(): MseSegment | null {
+    return this.mseSegments.find((s) => s.idx === this.curIdx) ?? null;
+  }
+
+  /** 根据连续音频的当前时间定位句子并同步高亮/UI。 */
+  private syncContinuousPosition(): void {
+    const a = this.audio;
+    if (!a || !this.continuous) return;
+    let seg: MseSegment | null = null;
+    for (let i = this.mseSegments.length - 1; i >= 0; i--) {
+      if (a.currentTime >= this.mseSegments[i].start) {
+        seg = this.mseSegments[i];
+        break;
+      }
+    }
+    if (!seg) seg = this.mseSegments[0] ?? null;
+    if (!seg) return;
+    if (seg.idx !== this.curIdx) {
+      this.curIdx = seg.idx;
+      const u = this.units[seg.idx] ?? null;
+      if (u) {
+        this.fireCurrent(u);
+        updateMediaState({
+          playing: true,
+          title: this.noteTitle || this.deps.getNoteTitle(),
+          sentence: u.text,
+        });
+        this.emit();
+      }
+    }
+    const dur = seg.end - seg.start;
+    updatePositionState(dur, Math.min(Math.max(a.currentTime - seg.start, 0), dur), a.playbackRate);
   }
 
   /** 取一句音频的 objectURL：内存 → 共享合成服务（缓存查询 + 合成落缓存，in-flight 去重）。 */
@@ -432,6 +569,208 @@ export class Player {
     }
   }
 
+  /** 读取单个 MP3 Blob 的时长，用于建立连续音频的时间轴。 */
+  private measureBlobDuration(blob: Blob): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(blob);
+      const a = new Audio();
+      let timer: number | null = null;
+      let done = false;
+      const cleanup = (): void => {
+        if (timer !== null) window.clearTimeout(timer);
+        a.removeAttribute('src');
+        URL.revokeObjectURL(url);
+      };
+      const finish = (duration?: number, error?: Error): void => {
+        if (done) return;
+        done = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve(duration ?? 0);
+      };
+      timer = window.setTimeout(() => finish(undefined, new Error('读取音频时长超时')), 8000);
+      a.addEventListener(
+        'loadedmetadata',
+        () => {
+          const d = a.duration;
+          if (Number.isFinite(d) && d > 0) finish(d);
+          else finish(undefined, new Error('无法读取音频时长'));
+        },
+        { once: true },
+      );
+      a.addEventListener('error', () => finish(undefined, new Error('无法解析音频')), {
+        once: true,
+      });
+      a.src = url;
+    });
+  }
+
+  /** 向当前 MediaSource 追加一段 MP3（等待 updateend 保证顺序）。 */
+  private async appendMseBlob(blob: Blob, myGen: number): Promise<void> {
+    const sb = this.sourceBuffer;
+    const ms = this.mediaSource;
+    if (!sb || !ms || ms.readyState !== 'open') throw new Error('音频流不可用');
+    const buf = await blob.arrayBuffer();
+    if (myGen !== this.gen || !this.continuous) return;
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = (): void => {
+        sb.removeEventListener('updateend', onUpdate);
+        sb.removeEventListener('error', onError);
+      };
+      const onUpdate = (): void => {
+        cleanup();
+        resolve();
+      };
+      const onError = (): void => {
+        cleanup();
+        reject(new Error('音频追加失败'));
+      };
+      sb.addEventListener('updateend', onUpdate);
+      sb.addEventListener('error', onError);
+      try {
+        sb.appendBuffer(buf);
+      } catch (e) {
+        cleanup();
+        reject(e instanceof Error ? e : new Error(String(e)));
+      }
+    });
+  }
+
+  /** 把当前句之后的句子按顺序追加进同一个连续音频流。 */
+  private async appendContinuousRest(startIdx: number, myGen: number): Promise<void> {
+    let idx = startIdx;
+    while (idx < this.units.length) {
+      if (myGen !== this.gen || !this.continuous) return;
+      try {
+        this.prefetchAhead(idx);
+        let url = this.preparedUrls.get(idx);
+        if (!url) url = await this.prefetchUrl(idx);
+        if (myGen !== this.gen || !this.continuous) return;
+        const blob = await (await fetch(url)).blob();
+        if (myGen !== this.gen || !this.continuous) return;
+        let duration = this.durations.get(idx);
+        if (duration === undefined || !Number.isFinite(duration) || duration <= 0) {
+          duration = await this.measureBlobDuration(blob);
+        }
+        if (myGen !== this.gen || !this.continuous) return;
+        await this.appendMseBlob(blob, myGen);
+        if (myGen !== this.gen || !this.continuous) return;
+        const start = this.mseDuration;
+        this.mseSegments.push({ idx, start, end: start + duration });
+        this.mseDuration = start + duration;
+        this.durations.set(idx, duration);
+        idx++;
+      } catch (e) {
+        if (myGen !== this.gen || !this.continuous) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        console.error('[voice-aloud] continuous append failed:', e);
+        new Notice(`${t('player.tts-failed')}：${msg.slice(0, 160)}`);
+        this.stop();
+        return;
+      }
+    }
+    if (myGen !== this.gen || !this.continuous) return;
+    const ms = this.mediaSource;
+    if (ms && ms.readyState === 'open') {
+      try {
+        ms.endOfStream();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /**
+   * 移动端使用连续音频流：把所有后续句子作为同一段 MediaSource 媒体播放。
+   * 任何一个句子播完都不会让 HTMLAudio 进入 ended；锁屏后即使 JS 被挂起，
+   * 已追加的音频也能继续播放，不再依赖下一句的 ended 回调。
+   */
+  private async tryStartContinuous(i: number, myGen: number, rate: number): Promise<boolean> {
+    if (!this.canUseContinuous()) return false;
+    let url = this.preparedUrls.get(i);
+    if (!url) url = await this.prefetchUrl(i);
+    if (myGen !== this.gen) return true;
+    const blob = await (await fetch(url)).blob();
+    if (myGen !== this.gen) return true;
+    if (blob.type.split(';')[0].trim() !== MSE_MIME) return false;
+    let duration: number;
+    try {
+      duration = await this.measureBlobDuration(blob);
+    } catch {
+      return false;
+    }
+    if (myGen !== this.gen) return true;
+    if (duration <= 0 || !Number.isFinite(duration)) return false;
+
+    this.resetContinuous();
+    const mediaSource = new MediaSource();
+    const mediaSourceUrl = URL.createObjectURL(mediaSource);
+    const audio = this.ensureAudio();
+    this.continuous = true;
+    this.mediaSource = mediaSource;
+    this.mediaSourceUrl = mediaSourceUrl;
+    audio.pause();
+    audio.src = mediaSourceUrl;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error('音频流打开超时')), 5000);
+        mediaSource.addEventListener(
+          'sourceopen',
+          () => {
+            window.clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+        mediaSource.addEventListener(
+          'error',
+          () => {
+            window.clearTimeout(timer);
+            reject(new Error('音频流打开失败'));
+          },
+          { once: true },
+        );
+      });
+    } catch {
+      if (myGen === this.gen) {
+        this.resetContinuous();
+        audio.removeAttribute('src');
+      }
+      return false;
+    }
+    if (myGen !== this.gen) return true;
+    try {
+      this.sourceBuffer = mediaSource.addSourceBuffer(MSE_MIME);
+    } catch {
+      this.resetContinuous();
+      audio.removeAttribute('src');
+      return false;
+    }
+    await this.appendMseBlob(blob, myGen);
+    if (myGen !== this.gen) return true;
+    this.mseSegments.push({ idx: i, start: 0, end: duration });
+    this.mseDuration = duration;
+    this.durations.set(i, duration);
+    this.loadingFlag = false;
+    this.emit();
+
+    if (this.pendingSeek !== null) {
+      const offset = Math.min(Math.max(this.pendingSeek, 0), Math.max(duration - 0.05, 0));
+      if (offset > 0) audio.currentTime = offset;
+      this.pendingSeek = null;
+    }
+    audio.playbackRate = rate;
+    void audio.play().catch((e) => {
+      console.warn('[voice-aloud] audio.play failed:', e);
+      if (myGen === this.gen && document.visibilityState === 'visible') {
+        new Notice(`${t('player.play-failed')}：${String(e).slice(0, 120)}`);
+      }
+    });
+    this.prefetchAhead(i);
+    void this.appendContinuousRest(i + 1, myGen);
+    return true;
+  }
+
   private async playIndex(i: number, myGen: number): Promise<void> {
     if (myGen !== this.gen) return;
     const u = this.units[i];
@@ -441,6 +780,7 @@ export class Player {
     // 立即停掉上一段声音：点击换句时旧音频马上静音，不等新句合成完毕
     this.deps.getVoice().provider.cancelDirect?.();
     if (this.audio && !this.audio.paused) this.audio.pause();
+    this.resetContinuous();
     this.curIdx = i;
     this.playingFlag = true;
     this.pausedFlag = false;
@@ -481,6 +821,10 @@ export class Player {
     try {
       // 当前句开头就并行预取后续几句；已备好的句子直接同步起播，不等 await
       this.prefetchAhead(i);
+      if (await this.tryStartContinuous(i, myGen, rate)) {
+        if (myGen !== this.gen) return;
+        return;
+      }
       const prepared = this.preparedUrls.get(i);
       const url = prepared ?? (await this.prefetchUrl(i));
       if (myGen !== this.gen) return;
