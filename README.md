@@ -62,7 +62,7 @@ _播放面板：文件名、句数与TTS服务/音色、进度条、传输控制
 Obsidian 安卓端运行在 WebView 中，没有 Web Speech 的 `speechSynthesis`，社区插件也无法直接调用 `android.speech.tts.TextToSpeech`。要使用手机自带系统语音，需要安装一个很小的本地「朗读桥」原生辅助应用：
 
 1. 在手机安装朗读桥 APK（[作者发布页](https://github.com/Endif12/margin-tts-bridge/releases)，当前版本 1.59），打开并保持它运行。
-   - **Android 11+ 提示**：官方 1.59 的 manifest 缺少 `android.intent.action.TTS_SERVICE` 的 `<queries>` 声明，`TextToSpeech` 可能初始化失败导致系统语音无声。随本版本发布的 `margin-tts-bridge-1.59-ttsfix2.apk` 已补上这一声明并重新签名（从官方版换过来需先卸载旧朗读桥；已安装 `ttsfix` 的可以直接覆盖更新 `ttsfix2`，签名相同）。
+   - **Android 11+ 提示**：官方 1.59 的 manifest 缺少 `android.intent.action.TTS_SERVICE` 的 `<queries>` 声明，`TextToSpeech` 可能初始化失败导致系统语音无声。随本版本发布的 `margin-tts-bridge-1.59-ttsfix3.apk` 已补上这一声明并重新签名（从官方版换过来需先卸载旧朗读桥；已安装 `ttsfix` 的可以直接覆盖更新 `ttsfix3`，签名相同）。
 2. 复制朗读桥首页显示的**配对令牌**（安装修复版后令牌会重新生成）。
 3. 打开 Voice Aloud 设置 → 语音服务账号 → 添加账号，供应商选择 **Android 系统 TTS（朗读桥）**：
    - 朗读桥地址保持默认 `http://127.0.0.1:8790`
@@ -70,7 +70,7 @@ Obsidian 安卓端运行在 WebView 中，没有 Web Speech 的 `speechSynthesis
    - 点「测试连接」确认可用
 4. 在播放面板把账号切到「Android 系统 TTS（朗读桥）」，打开笔记点播放即可。
 
-朗读桥只监听 `127.0.0.1`，由它用系统 `TextToSpeech` 播放、维持原生前台服务和通知栏；插件通过本地接口下发整篇句子并轮询当前句，因此锁屏后由原生服务继续读，不依赖插件 JS 的句间回调。原生 TTS 没有音频字节，这种模式不参与缓存、预生成和句内进度拖动；回退/快进会按上一句/下一句近似。朗读桥是第三方项目；随附的 `ttsfix2` 修复版基于其开源代码，补了 TTS 服务查询、自动停止播放和重启后自启动：屏幕亮着且插件停止轮询（例如关闭 Obsidian）5 秒后停止朗读，但朗读桥服务保持运行，下次打开 Obsidian 无需重新手动启动；锁屏播放不受这个心跳超时影响。
+朗读桥只监听 `127.0.0.1`，由它用系统 `TextToSpeech` 播放、维持原生前台服务和通知栏；插件通过本地接口下发整篇句子并轮询当前句，因此锁屏后由原生服务继续读，不依赖插件 JS 的句间回调。原生 TTS 没有音频字节，这种模式不参与缓存、预生成和句内进度拖动；回退/快进会按上一句/下一句近似。朗读桥是第三方项目；随附的 `ttsfix3` 修复版基于其开源代码，补了 TTS 服务查询、自动停止播放和重启后自启动：屏幕亮着且插件停止轮询（例如关闭 Obsidian）5 秒后停止朗读，但朗读桥服务保持运行，下次打开 Obsidian 无需重新手动启动；锁屏播放不受这个心跳超时影响。
 
 ## Azure 音色清单
 
