@@ -63,6 +63,40 @@ describe('Android 朗读桥客户端', () => {
     });
   });
 
+  it('mimo 模式把 MiMo 凭据和朗读桥凭据分开传递', async () => {
+    let body: Record<string, unknown> = {};
+    const http: HttpFn = async (req) => {
+      body = JSON.parse(req.body ?? '{}') as Record<string, unknown>;
+      return { status: 200, json: { ok: true, total: 1 } };
+    };
+    await bridgePlay(
+      account(),
+      {
+        mode: 'mimo',
+        title: '在线测试',
+        sentences: ['第一句'],
+        start: 0,
+        rate: 1,
+        chapterSound: false,
+        mimo: {
+          host: 'api.xiaomimimo.com',
+          key: 'mimo-key',
+          model: 'mimo-v2.5-tts',
+          voice: 'mimo_default',
+          style: '',
+        },
+      },
+      http,
+    );
+    expect(body.mode).toBe('mimo');
+    expect(body.mimo).toMatchObject({
+      host: 'api.xiaomimimo.com',
+      key: 'mimo-key',
+      model: 'mimo-v2.5-tts',
+      voice: 'mimo_default',
+    });
+  });
+
   it('/state 解析进度，/control 转发动作', async () => {
     const seen: string[] = [];
     const http: HttpFn = async (req) => {

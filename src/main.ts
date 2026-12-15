@@ -85,6 +85,8 @@ export default class VoiceAloudPlugin extends Plugin {
       getNotePath: () => this.activeFile?.path ?? null,
       getNoteTitle: () => this.activeFile?.basename ?? '',
       onResumePointsChange: () => this.persistResumeDebounced(),
+      getBridgeAccount: () =>
+        this.settings.accounts.find((a) => getProvider(a.providerId)?.androidBridge) ?? null,
     });
     this.player.setResumePoints(resumePoints);
 

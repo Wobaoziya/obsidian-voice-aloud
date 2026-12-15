@@ -17,12 +17,20 @@ export interface AndroidBridgeState {
 }
 
 export interface AndroidBridgePlayRequest {
-  mode: 'system';
+  mode: 'system' | 'mimo';
   title: string;
   sentences: string[];
   start: number;
   rate: number;
   chapterSound: false;
+  /** mode=mimo 时的原生合成参数；key 只经本机回环传给朗读桥。 */
+  mimo?: {
+    host: string;
+    key: string;
+    model: string;
+    voice: string;
+    style: string;
+  };
 }
 
 export type AndroidBridgeControlAction = 'pause' | 'resume' | 'stop' | 'next' | 'prev';

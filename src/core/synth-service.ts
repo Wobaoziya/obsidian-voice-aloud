@@ -10,6 +10,8 @@ export interface SynthRequest {
   text: string;
   /** 落缓存归属的笔记路径；null 不落缓存。 */
   notePath: string | null;
+  /** 单次合成请求超时毫秒数；不传用默认值。 */
+  timeoutMs?: number;
 }
 
 export interface SynthOutcome {
@@ -76,24 +78,39 @@ export class SynthService implements Synthesizer {
   ): Promise<SynthOutcome> {
     const cached = await this.storage.get(key);
     if (cached) return { key, blob: cached.blob, mime: cached.mime, fromCache: true };
-    const result = await provider.synthesize(req.account, {
-      text: req.text,
-      voice,
-      language: req.account.language,
-    });
-    const blob = new Blob([result.data], { type: result.mime });
-    if (req.notePath) {
-      const owner: CacheOwner = {
-        accountId: req.account.id,
-        accountName: req.account.name || req.account.id,
-        voice,
-      };
-      try {
-        await this.storage.put(key, blob, result.mime, req.notePath, owner);
-      } catch {
-        /* 缓存写失败不影响合成结果 */
+    const timeoutMs = req.timeoutMs ?? 60000;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        provider.synthesize(req.account, {
+          text: req.text,
+          voice,
+          language: req.account.language,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(new Error(`TTS 请求超时（${Math.max(1, Math.round(timeoutMs / 1000))} 秒）`)),
+            timeoutMs,
+          );
+        }),
+      ]);
+      const blob = new Blob([result.data], { type: result.mime });
+      if (req.notePath) {
+        const owner: CacheOwner = {
+          accountId: req.account.id,
+          accountName: req.account.name || req.account.id,
+          voice,
+        };
+        try {
+          await this.storage.put(key, blob, result.mime, req.notePath, owner);
+        } catch {
+          /* 缓存写失败不影响合成结果 */
+        }
       }
+      return { key, blob, mime: result.mime, fromCache: false };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
-    return { key, blob, mime: result.mime, fromCache: false };
   }
 }

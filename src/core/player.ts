@@ -13,6 +13,7 @@ import {
   bridgeControl,
   bridgePlay,
   bridgeState,
+  type AndroidBridgePlayRequest,
   type AndroidBridgeState,
   type AndroidBridgeControlAction,
 } from './providers/android-tts';
@@ -41,6 +42,8 @@ export interface PlayerDeps {
   getNoteTitle(): string;
   /** 记住的位置发生变化时通知宿主持久化。 */
   onResumePointsChange?(): void;
+  /** 已配置的 Android 朗读桥账号（用于把 MiMo 等在线朗读交给原生前台服务）。 */
+  getBridgeAccount?(): TtsAccountConfig | null;
 }
 
 /** 播放时向后预取的句数：屏幕熄灭后仍能连续播完已备好的音频。 */
@@ -523,6 +526,10 @@ export class Player {
     return document.body.classList.contains('is-mobile') && MediaSource.isTypeSupported(MSE_MIME);
   }
 
+  private canUseBridgeCloud(): boolean {
+    return typeof document !== 'undefined' && document.body.classList.contains('is-mobile');
+  }
+
   /** 释放当前连续音频流（保留已预取的句子 URL）。 */
   private resetContinuous(): void {
     this.continuous = false;
@@ -576,17 +583,27 @@ export class Player {
     if (!provider.capabilities.cacheable || !account) {
       throw new Error('当前引擎不支持音频缓存');
     }
-    const r = await this.deps.synth.synthesize({
-      account,
-      voice: account.voice,
-      text,
-      notePath: this.deps.getNotePath(),
-    });
-    const hit = this.urlCache.get(r.key);
-    if (hit) return hit;
-    const url = URL.createObjectURL(r.blob);
-    this.urlCache.set(r.key, url);
-    return url;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const r = await this.deps.synth.synthesize({
+          account,
+          voice: account.voice,
+          text,
+          notePath: this.deps.getNotePath(),
+          timeoutMs: 30000,
+        });
+        const hit = this.urlCache.get(r.key);
+        if (hit) return hit;
+        const url = URL.createObjectURL(r.blob);
+        this.urlCache.set(r.key, url);
+        return url;
+      } catch (e) {
+        lastError = e;
+        if (attempt === 0) await new Promise((resolve) => window.setTimeout(resolve, 800));
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
 
   /** 句子集/播放状态变化后，之前预取的音频下标已失效。 */
@@ -813,6 +830,16 @@ export class Player {
     this.mseSegments.push({ idx: i, start: 0, end: duration });
     this.mseDuration = duration;
     this.durations.set(i, duration);
+    // 锁屏后 Android WebView 可能挂起 JS，届时无法再合成/追加后续句子。
+    // 因此移动端先把整段剩余音频全部追加进同一个 MediaSource，再开始播放；
+    // 这样屏幕熄灭后音频管线不依赖 JS 也能一直读到结尾。
+    if (this.units.length - i > 8) {
+      new Notice(t('player.preparing', { total: this.units.length - i }));
+    }
+    this.prefetchAhead(i);
+    await this.appendContinuousRest(i + 1, myGen);
+    if (myGen !== this.gen) return true;
+    if (!this.continuous) return true;
     this.loadingFlag = false;
     this.emit();
 
@@ -828,8 +855,6 @@ export class Player {
         new Notice(`${t('player.play-failed')}：${String(e).slice(0, 120)}`);
       }
     });
-    this.prefetchAhead(i);
-    void this.appendContinuousRest(i + 1, myGen);
     return true;
   }
 
@@ -866,27 +891,41 @@ export class Player {
   }
 
   /** 朗读桥 POST /play：把整篇句子交给原生前台服务，由它自己排队读系统 TTS。 */
+  /** 把一份朗读任务交给朗读桥原生前台服务；失败时可选择回退到 WebView 引擎。 */
   private async startBridgePlayback(
     i: number,
     myGen: number,
     rate: number,
-    account: TtsAccountConfig,
-  ): Promise<void> {
+    voiceAccount: TtsAccountConfig,
+    bridgeAuth: TtsAccountConfig,
+    mode: 'system' | 'mimo',
+    fallbackOnFailure: boolean,
+  ): Promise<boolean> {
     try {
-      await bridgePlay(account, {
-        mode: 'system',
+      const request: AndroidBridgePlayRequest = {
+        mode,
         title: this.noteTitle || this.deps.getNoteTitle(),
         sentences: this.units.map((u) => u.text),
         start: i,
         rate,
         chapterSound: false,
-      });
+      };
+      if (mode === 'mimo') {
+        request.mimo = {
+          host: voiceAccount.baseUrl || 'api.xiaomimimo.com',
+          key: voiceAccount.apiKey ?? '',
+          model: voiceAccount.model || 'mimo-v2.5-tts',
+          voice: voiceAccount.voice || 'mimo_default',
+          style: voiceAccount.extra?.['style'] ?? '',
+        };
+      }
+      await bridgePlay(bridgeAuth, request);
       if (myGen !== this.gen) {
-        void bridgeControl(account, 'stop').catch(() => {});
-        return;
+        void bridgeControl(bridgeAuth, 'stop').catch(() => {});
+        return true;
       }
       this.bridgeActive = true;
-      this.bridgeAccount = account;
+      this.bridgeAccount = bridgeAuth;
       this.bridgeIdlePolls = 0;
       this.bridgeErrors = 0;
       this.bridgeLastError = '';
@@ -897,12 +936,18 @@ export class Player {
       this.bridgeTimer = window.setInterval(() => {
         void this.pollBridge(myGen);
       }, 500);
+      return true;
     } catch (e) {
-      if (myGen !== this.gen) return;
+      if (myGen !== this.gen) return true;
       const msg = e instanceof Error ? e.message : String(e);
       console.error('[voice-aloud] bridge play failed:', e);
+      if (fallbackOnFailure) {
+        void bridgeControl(bridgeAuth, 'stop').catch(() => {});
+        return false;
+      }
       new Notice(`${t('account.bridge-unavailable')}：${msg.slice(0, 140)}`);
       this.stop();
+      return true;
     }
   }
 
@@ -1022,8 +1067,26 @@ export class Player {
         this.stop();
         return;
       }
-      void this.startBridgePlayback(i, myGen, rate, account);
+      void this.startBridgePlayback(i, myGen, rate, account, account, 'system', false);
       return;
+    }
+    // 安卓在线朗读：如果配置了朗读桥，交给原生前台服务合成/播放 MiMo MP3。
+    // 这样锁屏后不依赖 WebView 的 JS/网络，也不会出现 MediaSource 缓冲耗尽。
+    if (provider.id === 'mimo' && account && this.canUseBridgeCloud()) {
+      const bridgeAccount = this.deps.getBridgeAccount?.() ?? null;
+      if (bridgeAccount) {
+        const handled = await this.startBridgePlayback(
+          i,
+          myGen,
+          rate,
+          account,
+          bridgeAccount,
+          'mimo',
+          true,
+        );
+        if (myGen !== this.gen) return;
+        if (handled) return;
+      }
     }
     updateMediaState({
       playing: true,
