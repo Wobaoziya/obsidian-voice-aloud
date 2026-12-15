@@ -3,6 +3,7 @@ import {
   buildTencentTtsHeaders,
   chunkTencentText,
   primaryLanguage,
+  sanitizeTencentText,
   tencentTtsProvider,
 } from '../src/core/providers/tencent';
 import { TENCENT_VOICE_LABELS, TENCENT_VOICES } from '../src/core/providers/tencent-voices';
@@ -120,6 +121,56 @@ describe('tencentTtsProvider', () => {
     expect(texts.join('')).toBe(text);
     expect(texts.every((t) => [...t].length <= 120)).toBe(true);
     expect(new Uint8Array(res.data)).toEqual(new Uint8Array([1, 2]));
+  });
+
+  it('sanitize 去除 emoji / 零宽 / Markdown 残留，纯符号句子用静音', async () => {
+    expect(sanitizeTencentText(' 你好🙂 **加粗** #标题\n\u200b—— ')).toBe('你好 加粗 标题 ——');
+    expect(sanitizeTencentText('😀——…')).toBe('——…');
+
+    let called = 0;
+    const http: HttpFn = async () => {
+      called++;
+      return audioResponse(new Uint8Array([1]));
+    };
+    const res = await tencentTtsProvider.synthesize(
+      account(),
+      { text: '😀——…', voice: '101001', language: 'Chinese' },
+      http,
+    );
+    expect(called).toBe(0);
+    expect(res.mime).toBe('audio/mpeg');
+    expect(new Uint8Array(res.data).length).toBeGreaterThan(100);
+  });
+
+  it('InvalidText 时去掉标点重试，而不是让整篇失败', async () => {
+    const texts: string[] = [];
+    let calls = 0;
+    const http: HttpFn = async (req) => {
+      calls++;
+      const body = JSON.parse(req.body ?? '{}') as { Text: string };
+      texts.push(body.Text);
+      if (calls === 1) {
+        return {
+          status: 200,
+          json: {
+            Response: {
+              Error: {
+                Code: 'InvalidParameter.InvalidText',
+                Message: "Please check your text, which hasn't valid words or has invalid words.",
+              },
+            },
+          },
+        };
+      }
+      return audioResponse(new Uint8Array([7]));
+    };
+    const res = await tencentTtsProvider.synthesize(
+      account(),
+      { text: 'Hello, world! **bold**', voice: '101001', language: 'Chinese' },
+      http,
+    );
+    expect(texts).toEqual(['Hello, world! bold', 'Hello world bold']);
+    expect(new Uint8Array(res.data)).toEqual(new Uint8Array([7]));
   });
 
   it('HTTP 200 中的 Response.Error 会抛出可读错误', async () => {

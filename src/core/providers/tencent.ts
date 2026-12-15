@@ -1,6 +1,7 @@
 import { randomId, sha256Hex } from '../../util/hash';
 import { obsidianHttp } from './http';
 import { base64ToBytes, bytesToArrayBuffer } from './mimo-audio';
+import { TENCENT_SILENCE_MP3_BASE64 } from './tencent-silence';
 import { TENCENT_DEFAULT_VOICE, TENCENT_VOICE_LABELS, TENCENT_VOICES } from './tencent-voices';
 import type {
   HealthResult,
@@ -136,6 +137,56 @@ export function chunkTencentText(text: string, maxChars = TENCENT_MAX_CHARS): st
   return out;
 }
 
+export class TencentTtsError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'TencentTtsError';
+  }
+}
+
+function isInvalidTextError(e: unknown): boolean {
+  return e instanceof TencentTtsError && e.code.toLowerCase().includes('invalidtext');
+}
+
+const TENCENT_UNSAFE_CHARS =
+  /[^\p{L}\p{N}\p{M}\s，。！？；：、,.!?;:'"“”‘’()（）《》〈〉「」『』【】—–…%]/gu;
+
+/**
+ * Tencent rejects texts with unsupported symbols or without any speakable
+ * words. Strip emoji/zero-width/control characters and markup residue while
+ * keeping normal Chinese/English punctuation.
+ */
+export function sanitizeTencentText(text: string): string {
+  return text
+    .normalize('NFC')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    // eslint-disable-next-line no-misleading-character-class
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFE00-\uFE0F\uFEFF]/g, '')
+    .replace(TENCENT_UNSAFE_CHARS, ' ')
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/\s*\n\s*/g, ' ')
+    .trim();
+}
+
+function hasSpeakableText(text: string): boolean {
+  return /[\p{L}\p{N}]/u.test(text);
+}
+
+function stripPunctuationForRetry(text: string): string {
+  return text
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function silentTencentMp3(): Uint8Array {
+  return base64ToBytes(TENCENT_SILENCE_MP3_BASE64);
+}
+
 function stripId3Prefix(data: Uint8Array): Uint8Array {
   if (data.length < 10 || data[0] !== 0x49 || data[1] !== 0x44 || data[2] !== 0x33) return data;
   const size =
@@ -192,7 +243,7 @@ async function synthesizeChunk(
     body: payload,
   });
   const err = tencentError(res.json);
-  if (err) throw new Error(`腾讯云 TTS ${err.code}：${err.message}`);
+  if (err) throw new TencentTtsError(err.code, `腾讯云 TTS ${err.code}：${err.message}`);
   if (res.status < 200 || res.status >= 300) {
     throw new Error(`腾讯云 TTS HTTP ${res.status}`);
   }
@@ -206,18 +257,48 @@ async function synthesizeTencent(
   input: SynthesizeInput,
   http: HttpFn,
 ): Promise<Uint8Array> {
-  const chunks = chunkTencentText(input.text);
-  if (!chunks.length) return new Uint8Array();
+  const cleaned = sanitizeTencentText(input.text);
+  // A heading divider or an emoji-only sentence has no speakable words; play a
+  // short silent MP3 instead of letting Tencent reject the whole note.
+  if (!hasSpeakableText(cleaned)) return silentTencentMp3();
+  const chunks = chunkTencentText(cleaned);
   const all: Uint8Array[] = [];
   const baseSession = randomId('va');
   for (let i = 0; i < chunks.length; i++) {
-    const bytes = await synthesizeChunk(
-      account,
-      chunks[i],
-      input.language,
-      `${baseSession}-${i}`,
-      http,
-    );
+    let bytes: Uint8Array;
+    try {
+      bytes = await synthesizeChunk(
+        account,
+        chunks[i],
+        input.language,
+        `${baseSession}-${i}`,
+        http,
+      );
+    } catch (e) {
+      if (!isInvalidTextError(e)) throw e;
+      // Some punctuation still confuses Tencent. Retry with letters/numbers
+      // only; if that fails too, skip the sentence silently (it has no useful
+      // spoken content) instead of aborting the entire reading session.
+      const strict = stripPunctuationForRetry(chunks[i]);
+      if (!hasSpeakableText(strict)) {
+        all.push(silentTencentMp3());
+        continue;
+      }
+      try {
+        bytes = await synthesizeChunk(
+          account,
+          strict,
+          input.language,
+          `${baseSession}-${i}-strict`,
+          http,
+        );
+      } catch (e2) {
+        if (!isInvalidTextError(e2)) throw e2;
+        console.warn('[voice-aloud] 腾讯云 TTS 跳过无法朗读的句子：', chunks[i].slice(0, 80));
+        all.push(silentTencentMp3());
+        continue;
+      }
+    }
     all.push(stripId3Prefix(bytes));
   }
   const total = all.reduce((n, b) => n + b.length, 0);
