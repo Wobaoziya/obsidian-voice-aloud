@@ -1,4 +1,5 @@
 import { mimoProvider } from './mimo';
+import { tencentTtsProvider } from './tencent';
 import { openaiCompatibleProvider } from './openai-compatible';
 import { qwen3Provider } from './qwen3';
 import { azureProvider } from './azure';
@@ -13,6 +14,7 @@ export const PROVIDER_LIST: TtsProvider[] = [
   qwen3Provider,
   azureProvider,
   mimoProvider,
+  tencentTtsProvider,
   deepseekProvider,
   androidTtsProvider,
   webspeechProvider,

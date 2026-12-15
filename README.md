@@ -34,6 +34,7 @@ _播放面板：文件名、句数与TTS服务/音色、进度条、传输控制
 | Qwen3-TTS        | `/v1/audio/speech` + `/api/voices` + `/health` | 音色发现、健康检查、语言参数                                                   |
 | Azure TTS        | SSML + `voices/list`                           | 服务区域配置、中英混排语言域（多语言 / HD 音色）、三档输出码率、音色清单       |
 | Xiaomi MiMo      | chat-completions 形态                          | 支持风格指令                                                                   |
+| 腾讯云 TTS       | `TextToVoice`（TC3-HMAC-SHA256）               | 基础语音合成音色 61 个（精品音色在前，另含大模型/超自然）；SecretId/SecretKey  |
 | DeepSeek TTS     | `POST /v1/tools/tts`                           | 海星 / 暗潮，返回 WAV；语种按文本识别                                          |
 | 系统 Web Speech  | —                                              | 桌面端内置离线保底；Android WebView 没有 speechSynthesis，需用朗读桥           |
 | Android 系统 TTS | 本地朗读桥 `http://127.0.0.1:8790`             | 通过外部「朗读桥」App 调用 `android.speech.tts.TextToSpeech`，支持锁屏原生播放 |
@@ -76,7 +77,20 @@ Obsidian 安卓端运行在 WebView 中，没有 Web Speech 的 `speechSynthesis
 
 `ttsfix6` 还修复了 MiMo 请求偶发挂起导致整条队列卡住的问题：诊断日志里见过单个请求 171 秒、236 秒才返回，占满两个合成线程，之后一直等待。现在每个 MiMo 请求有 20 秒硬总超时（用独立 Future 超时，不依赖 HttpURLConnection 的读取超时）；超时立即改用系统语音读完当前句，之后独立重试 MiMo。MiMo 合成线程从 2 个增加到 3 个，预取从后 2 句加深到后 4 句；停止/跳转后旧请求的结果会被丢弃，不再污染新会话。
 
-### 诊断日志
+## 腾讯云 TTS
+
+接入腾讯云「基础语音合成」接口 `TextToVoice`（Version `2019-08-23`，`tts.tencentcloudapi.com`），使用 TC3-HMAC-SHA256 签名。
+
+1. 在腾讯云控制台开通语音合成，并领取免费资源包或购买资源包；在「访问管理 → API 密钥管理」准备 SecretId / SecretKey。
+2. Voice Aloud 设置 → 语音服务账号 → 添加账号，供应商选 **腾讯云 TTS**。
+3. 填写 **SecretId**、**SecretKey**；地域默认 `ap-guangzhou`，可改为控制台所在区域（如 `ap-shanghai`）。语言按需选中文 / English / Auto。
+4. 保存后可用「测试连接」验证；随后在播放面板选择音色，点播放。
+
+音色列表取自官方「基础语音合成音色列表」（2026-12-15，61 个）：14 个精品音色排在最前面（如 `101001` 智瑜·情感女声、`101026` 智希·通用女声、`101004` 智云·通用男声），其后是大模型音色、超自然大模型音色与超自然大模型 2.0 音色。使用大模型/超自然音色前请在腾讯云确认已开通对应资源或后付费；否则会出现 `NoFreeAccount` / `PkgExhausted` 等提示。
+
+插件请求 `mp3`、16 kHz 采样率；超出接口单次 150 汉字 / 500 字母限制的句子会自动按标点拆成 ≤120 字的分块，再拼接 MP3。语速由播放器统一的播放速度控制。腾讯云 TTS 走插件侧云端合成：支持句级缓存与预生成队列；在 Android 上仍使用现有 MediaSource 整篇预缓冲路径，不走朗读桥原生播放。
+
+## 诊断日志
 
 插件会把关键事件（播放请求、朗读桥状态变化、轮询失败、音频缓冲等待等）写进仓库根目录的 `VoiceAloud-diagnostics.md`，最多保留约 1500 行，不记录 API Key 或正文。复现问题后：
 

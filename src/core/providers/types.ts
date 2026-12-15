@@ -30,6 +30,8 @@ export interface TtsAccountConfig {
   baseUrl?: string;
   /** Azure 语音服务区域（如 eastus）；也接受完整 URL，自动提取区域名。 */
   region?: string;
+  /** 腾讯云 SecretId（腾讯云 TTS 使用；SecretKey 存在 apiKey 字段）。 */
+  secretId?: string;
   apiKey?: string;
   model?: string;
   voice: string;

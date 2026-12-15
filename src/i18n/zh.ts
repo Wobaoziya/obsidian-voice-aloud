@@ -177,6 +177,14 @@ export const zh: Record<string, string> = {
   'account.name': '账号名称',
   'account.base-url': '服务地址',
   'account.api-key': 'API Key',
+  'account.tencent-secret-id': '腾讯云 SecretId',
+  'account.tencent-secret-id-desc':
+    '在腾讯云「访问管理 → API 密钥管理」创建/查看；建议使用只授予语音合成权限的子账号密钥',
+  'account.tencent-secret-key': '腾讯云 SecretKey',
+  'account.tencent-secret-key-desc': '与 SecretId 配对的密钥，仅保存在本机插件设置中',
+  'account.tencent-region': '服务地域（Region，可选）',
+  'account.tencent-region-desc':
+    '默认 ap-guangzhou；可在语音合成控制台所在区域选择，如 ap-shanghai、ap-beijing',
   'account.bridge-url': '朗读桥地址',
   'account.bridge-url-desc':
     '安卓手机上安装并打开「朗读桥」App 后保持运行；一般保持默认 http://127.0.0.1:8790',

@@ -113,13 +113,49 @@ export class AccountModal extends Modal {
         );
     }
 
-    if (provider?.id !== 'qwen3-tts' && !provider?.androidBridge) {
+    if (
+      provider?.id !== 'qwen3-tts' &&
+      !provider?.androidBridge &&
+      provider?.id !== 'tencent-tts'
+    ) {
       new Setting(body).setName(t('account.api-key')).addText((txt) => {
         txt.inputEl.type = 'password';
         txt.setValue(this.account.apiKey ?? '').onChange((v) => {
           this.account.apiKey = v.trim();
         });
       });
+    }
+
+    if (provider?.id === 'tencent-tts') {
+      new Setting(body)
+        .setName(t('account.tencent-secret-id'))
+        .setDesc(t('account.tencent-secret-id-desc'))
+        .addText((txt) => {
+          txt.inputEl.type = 'password';
+          txt.setValue(this.account.secretId ?? '').onChange((v) => {
+            this.account.secretId = v.trim();
+          });
+        });
+      new Setting(body)
+        .setName(t('account.tencent-secret-key'))
+        .setDesc(t('account.tencent-secret-key-desc'))
+        .addText((txt) => {
+          txt.inputEl.type = 'password';
+          txt.setValue(this.account.apiKey ?? '').onChange((v) => {
+            this.account.apiKey = v.trim();
+          });
+        });
+      new Setting(body)
+        .setName(t('account.tencent-region'))
+        .setDesc(t('account.tencent-region-desc'))
+        .addText((txt) =>
+          txt
+            .setPlaceholder('ap-guangzhou')
+            .setValue(this.account.region ?? '')
+            .onChange((v) => {
+              this.account.region = v.trim();
+            }),
+        );
     }
 
     if (provider?.androidBridge) {
@@ -202,7 +238,9 @@ export class AccountModal extends Modal {
           Korean: t('common.language.korean'),
           Auto: t('common.language.auto'),
         };
-        for (const l of LANGUAGES) d.addOption(l, labels[l] ?? l);
+        const choices =
+          provider?.id === 'tencent-tts' ? (['Chinese', 'English', 'Auto'] as const) : LANGUAGES;
+        for (const l of choices) d.addOption(l, labels[l] ?? l);
         d.setValue(this.account.language);
         d.onChange((v) => {
           this.account.language = v;
