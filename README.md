@@ -62,7 +62,8 @@ _播放面板：文件名、句数与TTS服务/音色、进度条、传输控制
 Obsidian 安卓端运行在 WebView 中，没有 Web Speech 的 `speechSynthesis`，社区插件也无法直接调用 `android.speech.tts.TextToSpeech`。要使用手机自带系统语音，需要安装一个很小的本地「朗读桥」原生辅助应用：
 
 1. 在手机安装朗读桥 APK（[作者发布页](https://github.com/Endif12/margin-tts-bridge/releases)，当前版本 1.59），打开并保持它运行。
-2. 复制朗读桥首页显示的**配对令牌**。
+   - **Android 11+ 提示**：官方 1.59 的 manifest 缺少 `android.intent.action.TTS_SERVICE` 的 `<queries>` 声明，`TextToSpeech` 可能初始化失败导致系统语音无声。随本版本发布的 `margin-tts-bridge-1.59-ttsfix.apk` 已补上这一声明并重新签名（安装前请先卸载旧朗读桥；包名相同，签名不同不能覆盖安装）。
+2. 复制朗读桥首页显示的**配对令牌**（安装修复版后令牌会重新生成）。
 3. 打开 Voice Aloud 设置 → 语音服务账号 → 添加账号，供应商选择 **Android 系统 TTS（朗读桥）**：
    - 朗读桥地址保持默认 `http://127.0.0.1:8790`
    - 粘贴配对令牌

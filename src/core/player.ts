@@ -116,6 +116,7 @@ export class Player {
   private bridgePollBusy = false;
   private bridgeIdlePolls = 0;
   private bridgeErrors = 0;
+  private bridgeLastError = '';
 
   private stateListeners = new Set<(s: PlayerState) => void>();
   private currentListeners = new Set<(unit: ReadingUnit | null) => void>();
@@ -844,6 +845,7 @@ export class Player {
     this.bridgeAccount = null;
     this.bridgeIdlePolls = 0;
     this.bridgeErrors = 0;
+    this.bridgeLastError = '';
     this.bridgePollBusy = false;
     if (sendStop && wasActive && account) {
       void bridgeControl(account, 'stop').catch((e) => {
@@ -887,6 +889,7 @@ export class Player {
       this.bridgeAccount = account;
       this.bridgeIdlePolls = 0;
       this.bridgeErrors = 0;
+      this.bridgeLastError = '';
       this.bridgePollBusy = false;
       this.loadingFlag = false;
       this.emit();
@@ -906,6 +909,12 @@ export class Player {
   private applyBridgeState(state: AndroidBridgeState, myGen: number): void {
     if (myGen !== this.gen || !this.bridgeActive) return;
     this.bridgeErrors = 0;
+    if (state.error && state.error !== this.bridgeLastError) {
+      this.bridgeLastError = state.error;
+      new Notice(`${t('account.bridge-error')}：${state.error}`);
+    } else if (!state.error) {
+      this.bridgeLastError = '';
+    }
     if (state.done) {
       this.finishBridgeFromNative(myGen);
       return;

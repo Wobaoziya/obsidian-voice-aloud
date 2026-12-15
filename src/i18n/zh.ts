@@ -180,6 +180,7 @@ export const zh: Record<string, string> = {
   'account.bridge-token-desc': '在朗读桥首页复制配对令牌（token）粘贴到这里',
   'account.bridge-unavailable':
     '无法连接朗读桥：请确认手机已安装并打开「朗读桥」App，且地址与配对令牌正确',
+  'account.bridge-error': '朗读桥系统语音出错',
   'account.azure-region': '服务区域（Region）',
   'account.azure-region-desc':
     'Azure 语音资源所在区域，如 eastus、eastasia、southeastasia；也可填完整地址',
