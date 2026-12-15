@@ -12,6 +12,8 @@ export interface VoiceAloudSettings {
   skipBackSeconds: number;
   /** 跟读模式：开启后正文自动滚动跟随当前朗读句（默认开，保留原有体验）。 */
   followRead: boolean;
+  /** 移动端在线朗读是否整篇预缓冲：false = 按需合成，只预取后 4 句；true = 整篇缓冲（锁屏更稳但更耗在线额度）。 */
+  preloadCloudOnMobile?: boolean;
   /** 预生成队列：所有本地 TTS 账号共享的在途请求总数上限。 */
   localTtsTotalConcurrency: number;
   /** 预生成队列：播放时的队列行为。yield = 即时合成优先、队列不暂停（默认）；pause = 播放期间挂起队列。 */
@@ -35,6 +37,7 @@ export const DEFAULT_SETTINGS: VoiceAloudSettings = {
   rate: 1,
   skipBackSeconds: 15,
   followRead: true,
+  preloadCloudOnMobile: false,
   localTtsTotalConcurrency: 1,
   playbackQueueBehavior: 'yield',
   autoResumeQueue: true,

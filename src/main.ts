@@ -99,6 +99,7 @@ export default class VoiceAloudPlugin extends Plugin {
       onResumePointsChange: () => this.persistResumeDebounced(),
       getBridgeAccount: () =>
         this.settings.accounts.find((a) => getProvider(a.providerId)?.androidBridge) ?? null,
+      getCloudPreload: () => this.settings.preloadCloudOnMobile === true,
       logDiagnostic: (message) => this.logDiagnostic('player', message),
     });
     this.player.setResumePoints(resumePoints);

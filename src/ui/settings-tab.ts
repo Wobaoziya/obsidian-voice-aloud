@@ -76,6 +76,17 @@ export class VoiceAloudSettingTab extends PluginSettingTab {
           this.host.refreshStatusActions();
         }),
       );
+
+    new Setting(root)
+      .setName(t('settings.cloud-preload-on-mobile'))
+      .setDesc(t('settings.cloud-preload-on-mobile-desc'))
+      .addToggle((tg) =>
+        tg.setValue(this.host.settings.preloadCloudOnMobile === true).onChange(async (v) => {
+          this.host.settings.preloadCloudOnMobile = v;
+          await this.host.saveSettings();
+          this.host.refreshPlayerViews();
+        }),
+      );
   }
 
   /** 预生成队列：本地 TTS 总并发、播放协调、自动继续、通知。 */

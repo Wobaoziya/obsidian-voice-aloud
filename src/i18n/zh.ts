@@ -129,6 +129,9 @@ export const zh: Record<string, string> = {
   'settings.skip-back-value': '当前 {n} 秒',
   'settings.quick-actions': '状态栏快捷按钮',
   'settings.quick-actions-desc': '在底部状态栏显示「播放/暂停」和「点读模式」两个按钮。',
+  'settings.cloud-preload-on-mobile': '移动端整篇预缓冲（锁屏连续）',
+  'settings.cloud-preload-on-mobile-desc':
+    '关闭（默认）：按需合成，只提前预取当前句后的 4 句，最省在线字符；开启：开始播放前先把当前句到结尾全部合成并加入音频流，锁屏后更稳，但会一次消耗后面所有句子的在线额度。',
   'settings.default-voice': '默认音色',
   'settings.accounts': '语音服务账号',
   'settings.accounts-desc':

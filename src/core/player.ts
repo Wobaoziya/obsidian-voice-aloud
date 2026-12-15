@@ -44,6 +44,8 @@ export interface PlayerDeps {
   onResumePointsChange?(): void;
   /** 已配置的 Android 朗读桥账号（用于把 MiMo 等在线朗读交给原生前台服务）。 */
   getBridgeAccount?(): TtsAccountConfig | null;
+  /** 移动端是否整篇预缓冲（false = 按需，只预取后 4 句）。 */
+  getCloudPreload?(): boolean;
   /** 写入插件诊断日志（不包含 API Key 等敏感值）。 */
   logDiagnostic?(message: string): void;
 }
@@ -785,6 +787,9 @@ export class Player {
    */
   private async tryStartContinuous(i: number, myGen: number, rate: number): Promise<boolean> {
     if (!this.canUseContinuous()) return false;
+    // 默认按需：本句合成完就播，只预取后 4 句。整篇预缓冲是可选的锁屏优化，
+    // 否则一首长笔记会在开始前把后面所有句子都请求/计费一次。
+    if (!(this.deps.getCloudPreload?.() ?? false)) return false;
     let url = this.preparedUrls.get(i);
     if (!url) url = await this.prefetchUrl(i);
     if (myGen !== this.gen) return true;
@@ -1165,8 +1170,9 @@ export class Player {
     }
 
     try {
-      // 当前句开头就并行预取后续几句；已备好的句子直接同步起播，不等 await
-      this.prefetchAhead(i);
+      // 先申请当前句。尝试连续流（仅整篇预缓冲模式会真正进入）内部才会预取后续句；
+      // 按需模式则在当前句开始播放之后，只预取后面的 4 句。
+
       if (await this.tryStartContinuous(i, myGen, rate)) {
         if (myGen !== this.gen) return;
         return;
