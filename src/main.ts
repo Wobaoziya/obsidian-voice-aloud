@@ -10,7 +10,7 @@ import {
 import { IndexedDbAudioStorage } from './core/cache/indexeddb';
 import { PointReadMode } from './core/point-read';
 import { PregenQueue, type QueuePersistData } from './core/pregen-queue';
-import { Player } from './core/player';
+import { Player, type ResumePoint } from './core/player';
 import { getProvider } from './core/providers/registry';
 import {
   AZURE_VOICE_CATALOG_FILE,
@@ -27,8 +27,11 @@ import { PregenQueueView, VIEW_TYPE_VOICE_ALOUD_QUEUE } from './ui/queue-view';
 import { QuickButtons } from './ui/quick-buttons';
 import { VoiceAloudSettingTab } from './ui/settings-tab';
 
-/** data.json 顶层形态：设置字段 + 队列持久化（pregenQueue）。 */
-type PersistedData = VoiceAloudSettings & { pregenQueue?: QueuePersistData };
+/** data.json 顶层形态：设置字段 + 队列持久化（pregenQueue）+ 播放进度（resumePoints）。 */
+type PersistedData = VoiceAloudSettings & {
+  pregenQueue?: QueuePersistData;
+  resumePoints?: Record<string, ResumePoint>;
+};
 
 export default class VoiceAloudPlugin extends Plugin {
   override settings: VoiceAloudSettings = DEFAULT_SETTINGS;
@@ -55,15 +58,22 @@ export default class VoiceAloudPlugin extends Plugin {
   private mobileButtons!: QuickButtons;
   private queueWasRunning = false;
   private wasPlaybackActive = false;
+  /** 移动端文件抽屉状态：只在「关闭 → 打开」时触发停止。 */
+  private mobileHomeOpen = false;
   private persistQueueDebounced = debounce(
     () => void this.saveData(this.buildPersistedData()),
     800,
     true,
   );
+  private persistResumeDebounced = debounce(
+    () => void this.saveData(this.buildPersistedData()),
+    400,
+    true,
+  );
 
   override async onload(): Promise<void> {
     const raw = (await this.loadData()) as PersistedData | null;
-    const { pregenQueue: queueData, ...settingsRaw } = raw ?? {};
+    const { pregenQueue: queueData, resumePoints, ...settingsRaw } = raw ?? {};
     this.settings = Object.assign({}, DEFAULT_SETTINGS, settingsRaw);
     await this.loadVoiceCatalog();
 
@@ -74,7 +84,9 @@ export default class VoiceAloudPlugin extends Plugin {
       getSkipBackSeconds: () => this.settings.skipBackSeconds,
       getNotePath: () => this.activeFile?.path ?? null,
       getNoteTitle: () => this.activeFile?.basename ?? '',
+      onResumePointsChange: () => this.persistResumeDebounced(),
     });
+    this.player.setResumePoints(resumePoints);
 
     this.queue = new PregenQueue({
       storage: this.storage,
@@ -467,6 +479,7 @@ export default class VoiceAloudPlugin extends Plugin {
       void this.reloadActive(this.app.workspace.getActiveFile());
       this.syncQuickButtons();
       this.refreshMobileBarVisibility();
+      this.watchMobileHome();
       if (this.queueWasRunning && this.settings.autoResumeQueue) this.queue.start();
     });
   }
@@ -530,6 +543,35 @@ export default class VoiceAloudPlugin extends Plugin {
     this.registerDomEvent(document, 'scroll', update, { capture: true, passive: true });
     this.registerDomEvent(window, 'resize', update);
     this.registerInterval(window.setInterval(update, 600));
+  }
+
+  /** 移动端手机：左侧文件抽屉打开即「回到主页」。 */
+  private isMobileHomeOpen(): boolean {
+    if (!document.body.classList.contains('is-phone')) return false;
+    return this.app.workspace.containerEl?.hasClass('is-left-sidedock-open') ?? false;
+  }
+
+  /** 监听文件抽屉开合：打开时停止播放并记住当前句（不监听 visibility，熄屏要继续播）。 */
+  private watchMobileHome(): void {
+    this.mobileHomeOpen = this.isMobileHomeOpen();
+    const sync = (): void => {
+      const open = this.isMobileHomeOpen();
+      if (open === this.mobileHomeOpen) return;
+      this.mobileHomeOpen = open;
+      if (open && this.player.getState().currentIdx >= 0) {
+        this.player.suspend();
+      }
+    };
+    const observer = new MutationObserver(sync);
+    const container = this.app.workspace.containerEl;
+    if (container) {
+      observer.observe(container, { attributes: true, attributeFilter: ['class'] });
+    }
+    const bodyObserver = new MutationObserver(sync);
+    bodyObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    this.register(() => observer.disconnect());
+    this.register(() => bodyObserver.disconnect());
+    this.registerEvent(this.app.workspace.on('active-leaf-change', sync));
   }
 
   /** 状态栏与移动端悬浮条共用一份状态，任何一处变化都要一起刷新。 */
@@ -737,7 +779,11 @@ export default class VoiceAloudPlugin extends Plugin {
   }
 
   private buildPersistedData(): PersistedData {
-    return { ...this.settings, pregenQueue: this.queue.persistData() };
+    return {
+      ...this.settings,
+      pregenQueue: this.queue.persistData(),
+      resumePoints: this.player.getResumePoints(),
+    };
   }
 
   async saveSettings(): Promise<void> {
@@ -769,6 +815,7 @@ export default class VoiceAloudPlugin extends Plugin {
     this.mobileBarEl?.remove();
     this.queue.dispose();
     this.persistQueueDebounced.cancel();
+    this.persistResumeDebounced.cancel();
     void this.saveData(this.buildPersistedData());
     this.player.dispose();
     this.pointRead.exit();

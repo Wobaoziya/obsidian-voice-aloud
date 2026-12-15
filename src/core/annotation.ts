@@ -1,10 +1,5 @@
 import type { MarkdownPostProcessorContext, Plugin } from 'obsidian';
-import {
-  blockMatchScore,
-  splitLinesExact,
-  type ReadingUnit,
-  type UnitIndex,
-} from './sentences';
+import { blockMatchScore, splitLinesExact, type ReadingUnit, type UnitIndex } from './sentences';
 
 /**
  * 正文句子标注（阅读视图）：
@@ -21,69 +16,92 @@ import {
 export class NoteHighlighter {
   private lastId: string | null = null;
 
-/** 高亮当前句；follow=true（跟读模式）时同时滚动到可视区。
- *  occurrence = 同 id 句子在文档中的第几个出现（0 起，源码顺序）。
- *  ctx = 该句前后单元的文本（可选）：提供时优先选前后块文本与之相符的 span，
- *  重复文本在 DOM span 不完整时也不会高亮错位。
- *  explicit = 用户刚点击的那个 span（可选）：命中时直接用它，不再反推——
- *  嵌套列表等结构里上下文反推可能失准，点击处必须精确高亮。 */
-setActive(
-  id: string | null,
-  follow = true,
-  occurrence = 0,
-  ctx?: HighlightContext,
-  explicit?: HTMLElement | null,
-): void {
-  this.lastId = id;
-  document.querySelectorAll('.va-sent.va-active').forEach((el) => el.removeClass('va-active'));
-  if (!id) return;
-  // 用户点击的那一处优先：仍连接在文档中且 id 一致就直接高亮
-  if (explicit && explicit.isConnected && explicit.dataset.va === id) {
-    explicit.addClass('va-active');
-    if (follow) explicit.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    return;
+  /** 高亮当前句；follow=true（跟读模式）时同时滚动到可视区。
+   *  occurrence = 同 id 句子在文档中的第几个出现（0 起，源码顺序）。
+   *  ctx = 该句前后单元的文本（可选）：提供时优先选前后块文本与之相符的 span，
+   *  重复文本在 DOM span 不完整时也不会高亮错位。
+   *  explicit = 用户刚点击的那个 span（可选）：命中时直接用它，不再反推——
+   *  嵌套列表等结构里上下文反推可能失准，点击处必须精确高亮。 */
+  setActive(
+    id: string | null,
+    follow = true,
+    occurrence = 0,
+    ctx?: HighlightContext,
+    explicit?: HTMLElement | null,
+  ): void {
+    this.lastId = id;
+    document.querySelectorAll('.va-sent.va-active').forEach((el) => el.removeClass('va-active'));
+    if (!id) return;
+    // 用户点击的那一处优先：仍连接在文档中且 id 一致就直接高亮
+    if (explicit && explicit.isConnected && explicit.dataset.va === id) {
+      explicit.addClass('va-active');
+      if (follow) scrollWithinPreview(explicit);
+      return;
+    }
+    // 每个阅读视图容器内取「文档序第 occurrence 个同 id span」：
+    // 文档序 = 源码行序，与 buildUnits 的 occurrence 天然对齐；多窗格各自命中正确的那一处
+    const find = (): HTMLElement[] => {
+      const out: HTMLElement[] = [];
+      for (const container of Array.from(document.querySelectorAll('.markdown-preview-view'))) {
+        const els = Array.from(
+          container.querySelectorAll<HTMLElement>(`.va-sent[data-va="${id}"]`),
+        );
+        const hit = ctx ? pickSpanByContext(els, ctx) : undefined;
+        if (hit) out.push(hit);
+        else if (els[occurrence]) out.push(els[occurrence]);
+      }
+      // 存底：容器外的 span（如 live preview）按文档序取第 occurrence 个
+      if (!out.length) {
+        const els = Array.from(document.querySelectorAll<HTMLElement>(`.va-sent[data-va="${id}"]`));
+        const hit = ctx ? pickSpanByContext(els, ctx) : undefined;
+        if (hit) out.push(hit);
+        else if (els[occurrence]) out.push(els[occurrence]);
+      }
+      return out;
+    };
+    const found = find();
+    if (found.length) {
+      found.forEach((el) => el.addClass('va-active'));
+      if (follow) scrollWithinPreview(found[0]);
+      return;
+    }
+    // 阅读视图懒渲染：目标句所在区块可能尚未渲染，滚动触发渲染后重试
+    let tries = 0;
+    const retry = () => {
+      if (this.lastId !== id || ++tries > 6) return;
+      const again = find();
+      if (again.length) {
+        again.forEach((el) => el.addClass('va-active'));
+        if (follow) scrollWithinPreview(again[0]);
+      } else {
+        window.setTimeout(retry, 350);
+      }
+    };
+    window.setTimeout(retry, 350);
   }
-  // 每个阅读视图容器内取「文档序第 occurrence 个同 id span」：
-  // 文档序 = 源码行序，与 buildUnits 的 occurrence 天然对齐；多窗格各自命中正确的那一处
-  const find = (): HTMLElement[] => {
-    const out: HTMLElement[] = [];
-    for (const container of Array.from(document.querySelectorAll('.markdown-preview-view'))) {
-      const els = Array.from(
-        container.querySelectorAll<HTMLElement>(`.va-sent[data-va="${id}"]`),
-      );
-      const hit = ctx ? pickSpanByContext(els, ctx) : undefined;
-      if (hit) out.push(hit);
-      else if (els[occurrence]) out.push(els[occurrence]);
-    }
-    // 存底：容器外的 span（如 live preview）按文档序取第 occurrence 个
-    if (!out.length) {
-      const els = Array.from(document.querySelectorAll<HTMLElement>(`.va-sent[data-va="${id}"]`));
-      const hit = ctx ? pickSpanByContext(els, ctx) : undefined;
-      if (hit) out.push(hit);
-      else if (els[occurrence]) out.push(els[occurrence]);
-    }
-    return out;
-  };
-  const found = find();
-  if (found.length) {
-    found.forEach((el) => el.addClass('va-active'));
-    if (follow) found[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
-    return;
-  }
-  // 阅读视图懒渲染：目标句所在区块可能尚未渲染，滚动触发渲染后重试
-  let tries = 0;
-  const retry = () => {
-    if (this.lastId !== id || ++tries > 6) return;
-    const again = find();
-    if (again.length) {
-      again.forEach((el) => el.addClass('va-active'));
-      if (follow) again[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
-    } else {
-      window.setTimeout(retry, 350);
-    }
-  };
-  window.setTimeout(retry, 350);
 }
+
+/**
+ * 跟读滚动只作用于笔记自己的阅读视图容器。
+ * 不能用 scrollIntoView：它会连带滚动所有可滚动祖先，移动端抽屉打开时会把抽屉/工作区一起带偏。
+ * 息屏或移动端文件抽屉打开时也不滚动（音频继续，仅更新高亮）。
+ */
+function scrollWithinPreview(el: HTMLElement): void {
+  if (document.visibilityState !== 'visible') return;
+  if (
+    document.body.classList.contains('is-phone') &&
+    document.querySelector('.workspace.is-left-sidedock-open')
+  ) {
+    return;
+  }
+  const scroller = el.closest<HTMLElement>('.markdown-preview-view');
+  if (!scroller) return;
+  const elRect = el.getBoundingClientRect();
+  if (elRect.width === 0 && elRect.height === 0) return;
+  const viewRect = scroller.getBoundingClientRect();
+  const target =
+    scroller.scrollTop + (elRect.top - viewRect.top) - (scroller.clientHeight - elRect.height) / 2;
+  scroller.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
 }
 
 /**
@@ -138,20 +156,12 @@ export interface HighlightContext {
 /** 在一组同 id 的 span 中，选前后块文本与单元上下文最相符的那个。
  *  取最高分（≥6 才信任，否则返回 undefined 由调用方按 occurrence 兜底）——
  *  不能按文档序提前返回：靠前的 span 可能只是共享 boilerplate 的弱匹配。 */
-function pickSpanByContext(
-  els: HTMLElement[],
-  ctx: HighlightContext,
-): HTMLElement | undefined {
+function pickSpanByContext(els: HTMLElement[], ctx: HighlightContext): HTMLElement | undefined {
   let best: HTMLElement | undefined;
   let bestScore = 0;
   for (const el of els) {
     const nt = neighborTexts(el);
-    const score = blockMatchScore(
-      nt.prevBlocks,
-      nt.nextBlocks,
-      ctx.prev ?? [],
-      ctx.next ?? [],
-    );
+    const score = blockMatchScore(nt.prevBlocks, nt.nextBlocks, ctx.prev ?? [], ctx.next ?? []);
     if (score > bestScore) {
       best = el;
       bestScore = score;

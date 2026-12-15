@@ -45,6 +45,7 @@ export const zh: Record<string, string> = {
   'player.stop': '停止',
   'player.unit-count': '{total} 句',
   'player.tts-failed': 'TTS 合成失败',
+  'player.play-failed': '播放被系统拦截',
   'player.speak-failed': '朗读失败',
   'player.sentence-changed': '句子已变化，正在刷新笔记…',
 

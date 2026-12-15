@@ -18,6 +18,12 @@ export interface PlayerState {
   total: number;
 }
 
+/** 回主页时记住的播放位置：按句子身份记录，笔记编辑后仍能定位到同一句。 */
+export interface ResumePoint {
+  id: string;
+  occurrence: number;
+}
+
 export interface PlayerDeps {
   synth: Synthesizer;
   getVoice(): ResolvedVoice;
@@ -25,7 +31,12 @@ export interface PlayerDeps {
   getSkipBackSeconds(): number;
   getNotePath(): string | null;
   getNoteTitle(): string;
+  /** 记住的位置发生变化时通知宿主持久化。 */
+  onResumePointsChange?(): void;
 }
+
+/** 播放时向后预取的句数：屏幕熄灭后仍能连续播完已备好的音频。 */
+const PREFETCH_AHEAD = 4;
 
 /**
  * 回退 N 秒的落点计算（纯函数，便于单测）。
@@ -67,6 +78,15 @@ export class Player {
   private durations = new Map<number, number>();
   private pendingSeek: number | null = null;
   private noteTitle = '';
+  private notePath: string | null = null;
+  /** 各笔记的暂停位置：回主页停止后，再按播放可从原句继续。 */
+  private resumePoints = new Map<string, ResumePoint>();
+  /** 已合成好、等待播放的句子音频（按当前 units 下标）。 */
+  private preparedUrls = new Map<number, string>();
+  /** 正在预取的句子；避免同一句重复请求。 */
+  private prefetchTasks = new Map<number, Promise<string>>();
+  /** units / 停止操作会让预取结果失效。 */
+  private prefetchVersion = 0;
 
   private stateListeners = new Set<(s: PlayerState) => void>();
   private currentListeners = new Set<(unit: ReadingUnit | null) => void>();
@@ -96,10 +116,14 @@ export class Player {
 
   /** 切换/刷新笔记：重建句子集；播放中先停止（续播由调用方按当前句 id 处理）。 */
   setNote(units: ReadingUnit[], opts: { title: string; path: string | null }): void {
+    const pathChanged = this.notePath !== opts.path;
+    if (this.playingFlag) this.stop();
     this.units = units;
     this.idIndex = new Map(units.map((u, k) => [u.id, k]));
     this.noteTitle = opts.title;
-    if (this.playingFlag) this.stop();
+    this.notePath = opts.path;
+    if (pathChanged) this.curIdx = -1;
+    this.invalidatePrepared();
     this.emit();
   }
 
@@ -157,7 +181,43 @@ export class Player {
       this.emit();
       return;
     }
-    void this.playIndex(Math.max(0, this.curIdx), ++this.gen);
+    // 从「回主页」记住的位置继续；找不到（笔记改过）就从第一句开始
+    let startIdx = Math.max(0, this.curIdx);
+    if (this.curIdx < 0) {
+      const saved = this.resumePoints.get(this.notePath ?? '');
+      if (saved) {
+        const idx = this.units.findIndex(
+          (u) => u.id === saved.id && u.occurrence === saved.occurrence,
+        );
+        if (idx >= 0) startIdx = idx;
+      }
+    }
+    void this.playIndex(startIdx, ++this.gen);
+  }
+
+  /** 回主页/打开文件抽屉时调用：停止声音，但记住当前句，下次播放接着读。 */
+  suspend(): void {
+    const unit = this.currentUnit();
+    const path = this.notePath;
+    if (unit && path) {
+      this.resumePoints.set(path, { id: unit.id, occurrence: unit.occurrence });
+      this.deps.onResumePointsChange?.();
+    }
+    this.stopInternal(false);
+  }
+
+  getResumePoints(): Record<string, ResumePoint> {
+    return Object.fromEntries(Array.from(this.resumePoints, ([k, v]) => [k, { ...v }]));
+  }
+
+  setResumePoints(points: Record<string, ResumePoint> | null | undefined): void {
+    this.resumePoints.clear();
+    if (!points) return;
+    for (const [path, point] of Object.entries(points)) {
+      if (typeof point?.id === 'string' && Number.isFinite(point.occurrence)) {
+        this.resumePoints.set(path, { id: point.id, occurrence: point.occurrence });
+      }
+    }
   }
 
   pause(): void {
@@ -173,6 +233,10 @@ export class Player {
   }
 
   stop(): void {
+    this.stopInternal(true);
+  }
+
+  private stopInternal(clearResumePoint: boolean): void {
     this.gen++;
     const { provider } = this.deps.getVoice();
     provider.cancelDirect?.();
@@ -184,6 +248,11 @@ export class Player {
     this.pausedFlag = false;
     this.loadingFlag = false;
     this.curIdx = -1;
+    this.invalidatePrepared();
+    if (clearResumePoint) {
+      const path = this.notePath ?? '';
+      if (path && this.resumePoints.delete(path)) this.deps.onResumePointsChange?.();
+    }
     this.fireCurrent(null);
     clearMediaSession();
     this.emit();
@@ -272,6 +341,8 @@ export class Player {
   private ensureAudio(): HTMLAudioElement {
     if (!this.audio) {
       this.audio = new Audio();
+      this.audio.preload = 'auto';
+      this.audio.setAttribute('playsinline', '');
       this.audio.addEventListener('ended', () => {
         if (this.curIdx >= 0 && this.curIdx < this.units.length - 1) {
           void this.playIndex(this.curIdx + 1, this.gen);
@@ -319,10 +390,54 @@ export class Player {
     return url;
   }
 
+  /** 句子集/播放状态变化后，之前预取的音频下标已失效。 */
+  private invalidatePrepared(): void {
+    this.prefetchVersion++;
+    this.preparedUrls.clear();
+    this.prefetchTasks.clear();
+  }
+
+  private clearResumePoint(): void {
+    const path = this.notePath ?? '';
+    if (path && this.resumePoints.delete(path)) this.deps.onResumePointsChange?.();
+  }
+
+  /** 预取某一句并缓存 objectURL；同一句只请求一次。 */
+  private prefetchUrl(i: number): Promise<string> {
+    const ready = this.preparedUrls.get(i);
+    if (ready) return Promise.resolve(ready);
+    const running = this.prefetchTasks.get(i);
+    if (running) return running;
+    const unit = this.units[i];
+    if (!unit) return Promise.reject(new Error('missing unit'));
+    const version = this.prefetchVersion;
+    const task = this.getUrl(unit.text)
+      .then((url) => {
+        if (version === this.prefetchVersion) this.preparedUrls.set(i, url);
+        return url;
+      })
+      .finally(() => {
+        if (this.prefetchTasks.get(i) === task) this.prefetchTasks.delete(i);
+      });
+    this.prefetchTasks.set(i, task);
+    return task;
+  }
+
+  /** 向后预取若干句：锁屏/息屏后，句间切换不再等待网络合成。 */
+  private prefetchAhead(from: number): void {
+    for (let k = 1; k <= PREFETCH_AHEAD; k++) {
+      const idx = from + k;
+      if (idx >= this.units.length) break;
+      void this.prefetchUrl(idx).catch(() => {});
+    }
+  }
+
   private async playIndex(i: number, myGen: number): Promise<void> {
     if (myGen !== this.gen) return;
     const u = this.units[i];
     if (!u) return;
+    // 一旦真正开始播放，之前记住的「回主页暂停位置」就作废（后续按新位置记录）
+    this.clearResumePoint();
     // 立即停掉上一段声音：点击换句时旧音频马上静音，不等新句合成完毕
     this.deps.getVoice().provider.cancelDirect?.();
     if (this.audio && !this.audio.paused) this.audio.pause();
@@ -364,22 +479,29 @@ export class Player {
     }
 
     try {
-      const url = await this.getUrl(u.text);
+      // 当前句开头就并行预取后续几句；已备好的句子直接同步起播，不等 await
+      this.prefetchAhead(i);
+      const prepared = this.preparedUrls.get(i);
+      const url = prepared ?? (await this.prefetchUrl(i));
       if (myGen !== this.gen) return;
       const audio = this.ensureAudio();
       audio.src = url;
       audio.playbackRate = rate;
       this.loadingFlag = false;
       this.emit();
-      await audio.play().catch(() => {});
+      void audio.play().catch((e) => {
+        console.warn('[voice-aloud] audio.play failed:', e);
+        if (myGen === this.gen && document.visibilityState === 'visible') {
+          new Notice(`${t('player.play-failed')}：${String(e).slice(0, 120)}`);
+        }
+      });
       updateMediaState({
         playing: true,
         title: this.noteTitle || this.deps.getNoteTitle(),
         sentence: u.text,
       });
-      // 预取下一句：合成与播放并行，实现句间无缝
-      const nxt = this.units[i + 1];
-      if (nxt) void this.getUrl(nxt.text).catch(() => {});
+      // 下一句若已在内存里，ended 回调会直接切过去；这里继续补满预取窗口
+      this.prefetchAhead(i);
     } catch (e) {
       if (myGen !== this.gen) return;
       const msg = e instanceof Error ? e.message : String(e);
