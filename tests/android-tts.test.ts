@@ -3,7 +3,6 @@ import {
   androidTtsProvider,
   bridgeAccountUrl,
   bridgeControl,
-  bridgeDebugLog,
   bridgePlay,
   bridgeState,
 } from '../src/core/providers/android-tts';
@@ -114,26 +113,6 @@ describe('Android 朗读桥客户端', () => {
     expect(state.index).toBe(3);
     await bridgeControl(account(), 'next', http);
     expect(seen).toEqual(['GET http://127.0.0.1:8790/state', 'POST http://127.0.0.1:8790/control']);
-  });
-
-  it('/debug 读取原生诊断日志并丢弃坏行', async () => {
-    const http: HttpFn = async (req) => {
-      expect(req.url).toBe('http://127.0.0.1:8790/debug');
-      return {
-        status: 200,
-        json: {
-          seq: 2,
-          lines: [
-            { seq: 1, t: 1000, msg: 'synth ok idx=0' },
-            { seq: 2, t: 2000, msg: 'media start idx=0' },
-            { seq: 'bad', t: 3000, msg: 'ignored' },
-          ],
-        },
-      };
-    };
-    const lines = await bridgeDebugLog(account(), http);
-    expect(lines).toHaveLength(2);
-    expect(lines[1].msg).toBe('media start idx=0');
   });
 
   it('令牌错误时抛出 HTTP 401，健康检查返回失败', async () => {

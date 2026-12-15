@@ -12,7 +12,6 @@ import { PointReadMode } from './core/point-read';
 import { PregenQueue, type QueuePersistData } from './core/pregen-queue';
 import { Player, type ResumePoint } from './core/player';
 import { getProvider } from './core/providers/registry';
-import { bridgeDebugLog } from './core/providers/android-tts';
 import {
   AZURE_VOICE_CATALOG_FILE,
   displayLabel,
@@ -71,22 +70,10 @@ export default class VoiceAloudPlugin extends Plugin {
     400,
     true,
   );
-  private readonly diagnosticPath = 'VoiceAloud-diagnostics.md';
-  private diagnosticLines: string[] = [];
-  private bridgeDiagnosticsSeen = new Set<number>();
-  private diagnosticFlushTimer: number | null = null;
-  private diagnosticWriting = false;
-  private diagnosticPending = false;
-
   override async onload(): Promise<void> {
     const raw = (await this.loadData()) as PersistedData | null;
     const { pregenQueue: queueData, resumePoints, ...settingsRaw } = raw ?? {};
     this.settings = Object.assign({}, DEFAULT_SETTINGS, settingsRaw);
-    await this.loadPreviousDiagnostics();
-    this.logDiagnostic(
-      'plugin',
-      `onload version=${this.manifest.version} mobile=${document.body.classList.contains('is-mobile')}`,
-    );
     await this.loadVoiceCatalog();
 
     this.player = new Player({
@@ -100,7 +87,6 @@ export default class VoiceAloudPlugin extends Plugin {
       getBridgeAccount: () =>
         this.settings.accounts.find((a) => getProvider(a.providerId)?.androidBridge) ?? null,
       getCloudPreload: () => this.settings.preloadCloudOnMobile === true,
-      logDiagnostic: (message) => this.logDiagnostic('player', message),
     });
     this.player.setResumePoints(resumePoints);
 
@@ -252,13 +238,6 @@ export default class VoiceAloudPlugin extends Plugin {
     this.mobileButtons = new QuickButtons(this.mobileBarEl, this.player, quickHost);
     this.setQuickButtonsVisible(this.settings.quickActions);
     this.watchMobileChrome();
-    this.registerDomEvent(document, 'visibilitychange', () => {
-      this.logDiagnostic('lifecycle', `visibility=${document.visibilityState}`);
-    });
-    this.registerDomEvent(window, 'pagehide', () => {
-      this.logDiagnostic('lifecycle', 'pagehide');
-    });
-
     this.pointRead = new PointReadMode(this, {
       onChange: (active) => {
         new Notice(active ? t('player.point-read-on') : t('player.point-read-off'));
@@ -338,11 +317,6 @@ export default class VoiceAloudPlugin extends Plugin {
       id: 'point-read',
       name: t('command.point-read'),
       callback: () => void this.togglePointRead(),
-    });
-    this.addCommand({
-      id: 'export-diagnostics',
-      name: t('command.export-diagnostics'),
-      callback: () => void this.exportDiagnostics(),
     });
     this.addCommand({
       id: 'follow-read',
@@ -588,7 +562,6 @@ export default class VoiceAloudPlugin extends Plugin {
       if (open && this.player.getState().currentIdx >= 0) {
         void this.player.suspend();
       }
-      this.logDiagnostic('lifecycle', open ? 'mobile home opened' : 'mobile home closed');
     };
     const observer = new MutationObserver(sync);
     const container = this.app.workspace.containerEl;
@@ -806,125 +779,6 @@ export default class VoiceAloudPlugin extends Plugin {
     }
   }
 
-  /** 读取上次的诊断日志（保留最近若干行），方便重现后导出。 */
-  private async loadPreviousDiagnostics(): Promise<void> {
-    try {
-      const adapter = this.app.vault.adapter;
-      if (!(await adapter.exists(this.diagnosticPath))) return;
-      const text = await adapter.read(this.diagnosticPath);
-      const m = text.match(/```text\r?\n([\s\S]*?)\r?\n```/);
-      if (!m) return;
-      this.diagnosticLines = m[1].split(/\r?\n/).filter(Boolean).slice(-1500);
-    } catch (e) {
-      console.warn('[voice-aloud] load diagnostics failed:', e);
-    }
-  }
-
-  /** 写一行诊断日志（异步落盘，带数量上限；不记录 API Key/正文）。 */
-  private logDiagnostic(scope: string, message: string): void {
-    const line = `${new Date().toISOString()} [${scope}] ${message}`;
-    this.diagnosticLines.push(line);
-    if (this.diagnosticLines.length > 1500) {
-      this.diagnosticLines.splice(0, this.diagnosticLines.length - 1500);
-    }
-    console.log('[voice-aloud]', line);
-    this.scheduleDiagnosticFlush();
-  }
-
-  private scheduleDiagnosticFlush(): void {
-    if (this.diagnosticFlushTimer !== null) return;
-    this.diagnosticFlushTimer = window.setTimeout(() => {
-      this.diagnosticFlushTimer = null;
-      void this.flushDiagnosticLog();
-    }, 1200);
-  }
-
-  private buildDiagnosticText(): string {
-    return [
-      '# Voice Aloud 诊断日志',
-      '',
-      `- 版本: ${this.manifest.version}`,
-      `- 生成时间: ${new Date().toISOString()}`,
-      `- 平台: ${document.body.classList.contains('is-mobile') ? 'mobile' : 'desktop'}`,
-      '',
-      '```text',
-      this.diagnosticLines.join('\n'),
-      '```',
-      '',
-    ].join('\n');
-  }
-
-  private async flushDiagnosticLog(): Promise<void> {
-    if (this.diagnosticWriting) {
-      this.diagnosticPending = true;
-      return;
-    }
-    this.diagnosticWriting = true;
-    try {
-      await this.app.vault.adapter.write(this.diagnosticPath, this.buildDiagnosticText());
-    } catch (e) {
-      console.error('[voice-aloud] write diagnostics failed:', e);
-    } finally {
-      this.diagnosticWriting = false;
-      if (this.diagnosticPending) {
-        this.diagnosticPending = false;
-        this.scheduleDiagnosticFlush();
-      }
-    }
-  }
-
-  /** 读取朗读桥最近的原生日志并合并到诊断日志。 */
-  private async collectBridgeDiagnostics(): Promise<void> {
-    const account = this.settings.accounts.find(
-      (a) => getProvider(a.providerId)?.androidBridge === true,
-    );
-    if (!account) {
-      this.logDiagnostic('bridge-log', 'no bridge account configured');
-      return;
-    }
-    try {
-      const lines = await bridgeDebugLog(account);
-      let added = 0;
-      for (const line of lines) {
-        if (this.bridgeDiagnosticsSeen.has(line.seq)) continue;
-        this.bridgeDiagnosticsSeen.add(line.seq);
-        this.logDiagnostic('bridge', `${new Date(line.t).toISOString()} ${line.msg}`);
-        added++;
-      }
-      this.logDiagnostic('bridge-log', `collected ${added}/${lines.length} native lines`);
-    } catch (e) {
-      this.logDiagnostic(
-        'bridge-log',
-        `fetch failed: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
-  }
-
-  private async exportDiagnostics(): Promise<void> {
-    this.logDiagnostic('plugin', 'export diagnostics requested');
-    await this.collectBridgeDiagnostics();
-    if (this.diagnosticFlushTimer !== null) {
-      window.clearTimeout(this.diagnosticFlushTimer);
-      this.diagnosticFlushTimer = null;
-    }
-    await this.flushDiagnosticLog();
-    const text = this.buildDiagnosticText();
-    let copied = false;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        copied = true;
-      }
-    } catch {
-      copied = false;
-    }
-    new Notice(
-      copied
-        ? t('diagnostics.exported-copied', { path: this.diagnosticPath })
-        : t('diagnostics.exported', { path: this.diagnosticPath }),
-    );
-  }
-
   private buildPersistedData(): PersistedData {
     return {
       ...this.settings,
@@ -957,12 +811,6 @@ export default class VoiceAloudPlugin extends Plugin {
   }
 
   override onunload(): void {
-    this.logDiagnostic('plugin', 'onunload');
-    if (this.diagnosticFlushTimer !== null) {
-      window.clearTimeout(this.diagnosticFlushTimer);
-      this.diagnosticFlushTimer = null;
-    }
-    void this.flushDiagnosticLog();
     this.statusButtons?.dispose();
     this.mobileButtons?.dispose();
     this.mobileBarEl?.remove();
