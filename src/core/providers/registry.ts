@@ -3,6 +3,7 @@ import { openaiCompatibleProvider } from './openai-compatible';
 import { qwen3Provider } from './qwen3';
 import { azureProvider } from './azure';
 import { deepseekProvider } from './deepseek';
+import { androidTtsProvider } from './android-tts';
 import { webspeechProvider } from './webspeech';
 import type { TtsProvider } from './types';
 
@@ -13,6 +14,7 @@ export const PROVIDER_LIST: TtsProvider[] = [
   azureProvider,
   mimoProvider,
   deepseekProvider,
+  androidTtsProvider,
   webspeechProvider,
 ];
 

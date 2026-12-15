@@ -559,7 +559,7 @@ export default class VoiceAloudPlugin extends Plugin {
       if (open === this.mobileHomeOpen) return;
       this.mobileHomeOpen = open;
       if (open && this.player.getState().currentIdx >= 0) {
-        this.player.suspend();
+        void this.player.suspend();
       }
     };
     const observer = new MutationObserver(sync);

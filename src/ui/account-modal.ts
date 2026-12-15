@@ -39,7 +39,8 @@ export class AccountModal extends Modal {
 
     new Setting(body).setName(t('account.provider')).addDropdown((d) => {
       for (const p of PROVIDER_LIST) {
-        if (p.capabilities.direct) continue; // 系统语音不是账号
+        // 系统语音不是账号；Android 朗读桥是账号（需要填桥地址与配对令牌）
+        if (p.capabilities.direct && !p.androidBridge) continue;
         d.addOption(p.id, p.name);
       }
       d.setValue(this.account.providerId);
@@ -98,13 +99,42 @@ export class AccountModal extends Modal {
         );
     }
 
-    if (provider?.id !== 'qwen3-tts') {
+    if (provider?.androidBridge) {
+      new Setting(body)
+        .setName(t('account.bridge-url'))
+        .setDesc(t('account.bridge-url-desc'))
+        .addText((txt) =>
+          txt
+            .setPlaceholder('http://127.0.0.1:8790')
+            .setValue(this.account.baseUrl ?? '')
+            .onChange((v) => {
+              this.account.baseUrl = v.trim();
+            }),
+        );
+    }
+
+    if (provider?.id !== 'qwen3-tts' && !provider?.androidBridge) {
       new Setting(body).setName(t('account.api-key')).addText((txt) => {
         txt.inputEl.type = 'password';
         txt.setValue(this.account.apiKey ?? '').onChange((v) => {
           this.account.apiKey = v.trim();
         });
       });
+    }
+
+    if (provider?.androidBridge) {
+      new Setting(body)
+        .setName(t('account.bridge-token'))
+        .setDesc(t('account.bridge-token-desc'))
+        .addText((txt) => {
+          txt.inputEl.type = 'password';
+          txt
+            .setPlaceholder('在朗读桥首页复制配对令牌')
+            .setValue(this.account.apiKey ?? '')
+            .onChange((v) => {
+              this.account.apiKey = v.trim();
+            });
+        });
     }
 
     if (provider?.id === 'azure-tts') {
@@ -163,7 +193,7 @@ export class AccountModal extends Modal {
     }
 
     // DeepSeek 按文本识别语种，没有语种参数。语言只进缓存键，露出来会让同一句再合成一次。
-    if (provider?.id !== 'deepseek-tts') {
+    if (provider?.id !== 'deepseek-tts' && !provider?.androidBridge) {
       new Setting(body).setName(t('account.language')).addDropdown((d) => {
         const labels: Record<string, string> = {
           Chinese: t('common.language.chinese'),
@@ -180,29 +210,31 @@ export class AccountModal extends Modal {
       });
     }
 
-    // 预生成队列：并发与本地 TTS 标记
-    new Setting(body)
-      .setName(t('account.max-concurrency'))
-      .setDesc(t('account.max-concurrency-desc'))
-      .addText((txt) => {
-        txt.inputEl.type = 'number';
-        txt.inputEl.min = '1';
-        txt.inputEl.max = '8';
-        txt.setValue(String(this.account.maxConcurrency ?? 1));
-        txt.onChange((v) => {
-          const n = Math.min(8, Math.max(1, Math.floor(Number(v) || 1)));
-          this.account.maxConcurrency = n;
+    // 预生成队列：并发与本地 TTS 标记（仅对有音频字节的云端账号有意义）
+    if (!provider?.androidBridge) {
+      new Setting(body)
+        .setName(t('account.max-concurrency'))
+        .setDesc(t('account.max-concurrency-desc'))
+        .addText((txt) => {
+          txt.inputEl.type = 'number';
+          txt.inputEl.min = '1';
+          txt.inputEl.max = '8';
+          txt.setValue(String(this.account.maxConcurrency ?? 1));
+          txt.onChange((v) => {
+            const n = Math.min(8, Math.max(1, Math.floor(Number(v) || 1)));
+            this.account.maxConcurrency = n;
+          });
         });
-      });
 
-    new Setting(body)
-      .setName(t('account.local-tts'))
-      .setDesc(t('account.local-tts-desc'))
-      .addToggle((tg) =>
-        tg.setValue(!!this.account.isLocalTts).onChange((v) => {
-          this.account.isLocalTts = v;
-        }),
-      );
+      new Setting(body)
+        .setName(t('account.local-tts'))
+        .setDesc(t('account.local-tts-desc'))
+        .addToggle((tg) =>
+          tg.setValue(!!this.account.isLocalTts).onChange((v) => {
+            this.account.isLocalTts = v;
+          }),
+        );
+    }
 
     if (provider?.id === 'mimo') {
       new Setting(body)

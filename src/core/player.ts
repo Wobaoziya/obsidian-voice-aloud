@@ -9,6 +9,14 @@ import {
   updatePositionState,
 } from './mediasession';
 import type { ReadingUnit } from './sentences';
+import {
+  bridgeControl,
+  bridgePlay,
+  bridgeState,
+  type AndroidBridgeState,
+  type AndroidBridgeControlAction,
+} from './providers/android-tts';
+import type { TtsAccountConfig } from './providers/types';
 
 export interface PlayerState {
   playing: boolean;
@@ -101,6 +109,13 @@ export class Player {
   private mediaSourceUrl: string | null = null;
   private mseSegments: MseSegment[] = [];
   private mseDuration = 0;
+  /** Android 朗读桥会话：原生 App 负责发声，插件只下发句子并轮询进度。 */
+  private bridgeActive = false;
+  private bridgeAccount: TtsAccountConfig | null = null;
+  private bridgeTimer: number | null = null;
+  private bridgePollBusy = false;
+  private bridgeIdlePolls = 0;
+  private bridgeErrors = 0;
 
   private stateListeners = new Set<(s: PlayerState) => void>();
   private currentListeners = new Set<(unit: ReadingUnit | null) => void>();
@@ -132,7 +147,10 @@ export class Player {
   setNote(units: ReadingUnit[], opts: { title: string; path: string | null }): void {
     const pathChanged = this.notePath !== opts.path;
     if (this.playingFlag) this.stop();
-    else this.resetContinuous();
+    else {
+      this.resetContinuous();
+      if (this.bridgeActive) this.clearBridgeSession(true);
+    }
     this.units = units;
     this.idIndex = new Map(units.map((u, k) => [u.id, k]));
     this.noteTitle = opts.title;
@@ -192,11 +210,19 @@ export class Player {
       new Notice(t('player.no-content'));
       return;
     }
-    if (this.pausedFlag && this.audio) {
-      void this.audio.play().catch(() => {});
-      this.pausedFlag = false;
-      this.emit();
-      return;
+    if (this.pausedFlag) {
+      if (this.bridgeActive) {
+        this.pausedFlag = false;
+        this.emit();
+        void this.controlBridge('resume');
+        return;
+      }
+      if (this.audio) {
+        void this.audio.play().catch(() => {});
+        this.pausedFlag = false;
+        this.emit();
+        return;
+      }
     }
     // 从「回主页」记住的位置继续；找不到（笔记改过）就从第一句开始
     let startIdx = Math.max(0, this.curIdx);
@@ -213,7 +239,9 @@ export class Player {
   }
 
   /** 回主页/打开文件抽屉时调用：停止声音，但记住当前句，下次播放接着读。 */
-  suspend(): void {
+  async suspend(): Promise<void> {
+    // 朗读桥在原生端跑，进度可能领先于上次轮询；暂停前先同步一次
+    if (this.bridgeActive) await this.refreshBridgePosition();
     if (this.continuous) this.syncContinuousPosition();
     const unit = this.currentUnit();
     const path = this.notePath;
@@ -239,6 +267,14 @@ export class Player {
   }
 
   pause(): void {
+    if (this.bridgeActive) {
+      if (this.playingFlag && !this.pausedFlag) {
+        this.pausedFlag = true;
+        this.emit();
+        void this.controlBridge('pause');
+      }
+      return;
+    }
     if (this.audio && !this.audio.paused) {
       this.audio.pause();
       this.pausedFlag = true;
@@ -256,6 +292,7 @@ export class Player {
 
   private stopInternal(clearResumePoint: boolean): void {
     this.gen++;
+    if (this.bridgeActive) this.clearBridgeSession(true);
     const { provider } = this.deps.getVoice();
     provider.cancelDirect?.();
     if (this.audio) {
@@ -278,16 +315,29 @@ export class Player {
   }
 
   next(): void {
+    if (this.bridgeActive) {
+      void this.controlBridge('next');
+      return;
+    }
     if (this.curIdx < this.units.length - 1) this.playFromIndex(this.curIdx + 1);
   }
 
   prev(): void {
+    if (this.bridgeActive) {
+      void this.controlBridge('prev');
+      return;
+    }
     if (this.curIdx > 0) this.playFromIndex(this.curIdx - 1);
   }
 
   /** 回退 N 秒：当前句内 seek；不足则按历史时长跨句回溯。 */
   seekBack(): void {
     if (this.curIdx < 0) return;
+    if (this.bridgeActive) {
+      // 原生 TTS 不暴露句内时间；回退按上一句近似
+      this.prev();
+      return;
+    }
     const back = this.deps.getSkipBackSeconds();
     if (this.continuous) {
       const a = this.audio;
@@ -326,6 +376,10 @@ export class Player {
   /** 快进 N 秒：当前句内 seek；越界则跳到下一句开头（近似）。 */
   seekForward(): void {
     if (this.curIdx < 0) return;
+    if (this.bridgeActive) {
+      this.next();
+      return;
+    }
     if (this.deps.getVoice().provider.capabilities.direct) {
       this.next();
       return;
@@ -357,6 +411,7 @@ export class Player {
   /** 当前句内播放位置（面板进度条轮询用）；非音频引擎或未播放时为 null。 */
   getPosition(): { positionSec: number; durationSec: number } | null {
     const a = this.audio;
+    if (this.bridgeActive) return null;
     if (!a || this.deps.getVoice().provider.capabilities.direct) return null;
     if (this.continuous) {
       const seg = this.segmentForCurrent();
@@ -373,6 +428,7 @@ export class Player {
 
   /** 句内 seek（面板进度条拖动）。 */
   seekTo(sec: number): void {
+    if (this.bridgeActive) return;
     const a = this.audio;
     if (!a) return;
     if (this.continuous) {
@@ -387,6 +443,11 @@ export class Player {
   }
 
   setRate(r: number): void {
+    if (this.bridgeActive) {
+      // 朗读桥的语速在 /play 里生效：用新语速从当前句重新下发
+      if (this.curIdx >= 0) this.playFromIndex(this.curIdx);
+      return;
+    }
     if (this.audio) this.audio.playbackRate = r;
   }
 
@@ -771,6 +832,161 @@ export class Player {
     return true;
   }
 
+  /** 结束一次朗读桥播放并清理轮询。sendStop=true 时顺带通知原生端停止。 */
+  private clearBridgeSession(sendStop: boolean): void {
+    if (this.bridgeTimer !== null) {
+      window.clearInterval(this.bridgeTimer);
+      this.bridgeTimer = null;
+    }
+    const account = this.bridgeAccount;
+    const wasActive = this.bridgeActive;
+    this.bridgeActive = false;
+    this.bridgeAccount = null;
+    this.bridgeIdlePolls = 0;
+    this.bridgeErrors = 0;
+    this.bridgePollBusy = false;
+    if (sendStop && wasActive && account) {
+      void bridgeControl(account, 'stop').catch((e) => {
+        console.warn('[voice-aloud] bridge stop failed:', e);
+      });
+    }
+  }
+
+  private async controlBridge(action: AndroidBridgeControlAction): Promise<void> {
+    const account = this.bridgeAccount;
+    if (!this.bridgeActive || !account) return;
+    try {
+      await bridgeControl(account, action);
+    } catch (e) {
+      console.warn('[voice-aloud] bridge control failed:', e);
+      if (this.bridgeActive) new Notice(t('account.bridge-unavailable'));
+    }
+  }
+
+  /** 朗读桥 POST /play：把整篇句子交给原生前台服务，由它自己排队读系统 TTS。 */
+  private async startBridgePlayback(
+    i: number,
+    myGen: number,
+    rate: number,
+    account: TtsAccountConfig,
+  ): Promise<void> {
+    try {
+      await bridgePlay(account, {
+        mode: 'system',
+        title: this.noteTitle || this.deps.getNoteTitle(),
+        sentences: this.units.map((u) => u.text),
+        start: i,
+        rate,
+        chapterSound: false,
+      });
+      if (myGen !== this.gen) {
+        void bridgeControl(account, 'stop').catch(() => {});
+        return;
+      }
+      this.bridgeActive = true;
+      this.bridgeAccount = account;
+      this.bridgeIdlePolls = 0;
+      this.bridgeErrors = 0;
+      this.bridgePollBusy = false;
+      this.loadingFlag = false;
+      this.emit();
+      if (this.bridgeTimer !== null) window.clearInterval(this.bridgeTimer);
+      this.bridgeTimer = window.setInterval(() => {
+        void this.pollBridge(myGen);
+      }, 500);
+    } catch (e) {
+      if (myGen !== this.gen) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error('[voice-aloud] bridge play failed:', e);
+      new Notice(`${t('account.bridge-unavailable')}：${msg.slice(0, 140)}`);
+      this.stop();
+    }
+  }
+
+  private applyBridgeState(state: AndroidBridgeState, myGen: number): void {
+    if (myGen !== this.gen || !this.bridgeActive) return;
+    this.bridgeErrors = 0;
+    if (state.done) {
+      this.finishBridgeFromNative(myGen);
+      return;
+    }
+    if (!state.playing && !state.paused) {
+      // /play 先返回、原生主线程随后才真正开始；连续两次空闲才认为外部停止了
+      this.bridgeIdlePolls++;
+      if (this.bridgeIdlePolls >= 2) this.finishBridgeFromNative(myGen);
+      return;
+    }
+    this.bridgeIdlePolls = 0;
+    let changed = false;
+    if (state.paused !== this.pausedFlag) {
+      this.pausedFlag = state.paused;
+      changed = true;
+    }
+    if (
+      Number.isInteger(state.index) &&
+      state.index >= 0 &&
+      state.index < this.units.length &&
+      state.index !== this.curIdx
+    ) {
+      this.curIdx = state.index;
+      this.fireCurrent(this.units[state.index] ?? null);
+      changed = true;
+    }
+    if (changed) this.emit();
+  }
+
+  /** 原生端读完/外部停止后，只清理插件侧状态，不再发 /control。 */
+  private finishBridgeFromNative(myGen: number): void {
+    if (myGen !== this.gen || !this.bridgeActive) return;
+    this.clearBridgeSession(false);
+    this.stopInternal(true);
+  }
+
+  private async pollBridge(myGen: number): Promise<void> {
+    if (myGen !== this.gen || !this.bridgeActive || this.bridgePollBusy) return;
+    const account = this.bridgeAccount;
+    if (!account) return;
+    this.bridgePollBusy = true;
+    try {
+      const state = await bridgeState(account);
+      if (myGen !== this.gen || !this.bridgeActive) return;
+      this.applyBridgeState(state, myGen);
+    } catch (e) {
+      if (myGen !== this.gen || !this.bridgeActive) return;
+      this.bridgeErrors++;
+      console.warn('[voice-aloud] bridge poll failed:', e);
+      if (this.bridgeErrors >= 3) {
+        this.clearBridgeTimer();
+        const msg = e instanceof Error ? e.message : String(e);
+        new Notice(`${t('account.bridge-unavailable')}：${msg.slice(0, 140)}`);
+        this.clearBridgeSession(false);
+        this.stopInternal(true);
+      }
+    } finally {
+      this.bridgePollBusy = false;
+    }
+  }
+
+  private clearBridgeTimer(): void {
+    if (this.bridgeTimer !== null) {
+      window.clearInterval(this.bridgeTimer);
+      this.bridgeTimer = null;
+    }
+  }
+
+  /** 回主页停止前，先向朗读桥取一次最新进度，避免息屏期间轮询落后。 */
+  private async refreshBridgePosition(): Promise<void> {
+    if (!this.bridgeActive || !this.bridgeAccount) return;
+    const myGen = this.gen;
+    try {
+      const state = await bridgeState(this.bridgeAccount);
+      if (myGen !== this.gen) return;
+      this.applyBridgeState(state, myGen);
+    } catch {
+      /* 桥暂时不可达：沿用上次轮询的位置 */
+    }
+  }
+
   private async playIndex(i: number, myGen: number): Promise<void> {
     if (myGen !== this.gen) return;
     const u = this.units[i];
@@ -780,6 +996,7 @@ export class Player {
     // 立即停掉上一段声音：点击换句时旧音频马上静音，不等新句合成完毕
     this.deps.getVoice().provider.cancelDirect?.();
     if (this.audio && !this.audio.paused) this.audio.pause();
+    if (this.bridgeActive) this.clearBridgeSession(true);
     this.resetContinuous();
     this.curIdx = i;
     this.playingFlag = true;
@@ -790,6 +1007,15 @@ export class Player {
 
     const { provider, account } = this.deps.getVoice();
     const rate = this.deps.getRate();
+    if (provider.androidBridge) {
+      if (!account) {
+        new Notice(t('account.bridge-unavailable'));
+        this.stop();
+        return;
+      }
+      void this.startBridgePlayback(i, myGen, rate, account);
+      return;
+    }
     updateMediaState({
       playing: true,
       title: this.noteTitle || this.deps.getNoteTitle(),

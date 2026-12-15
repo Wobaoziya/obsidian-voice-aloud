@@ -22,7 +22,11 @@ export const webspeechProvider: TtsProvider = {
     onEnd: () => void,
     onError: (message: string) => void,
   ): void {
-    const synth = window.speechSynthesis;
+    const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined;
+    if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
+      onError('当前环境没有 Web Speech 系统语音；Android 请使用「Android 系统 TTS（朗读桥）」');
+      return;
+    }
     const u = new SpeechSynthesisUtterance(text);
     u.rate = opts.rate;
     u.lang =

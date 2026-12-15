@@ -2,6 +2,7 @@ import { App, ButtonComponent, PluginSettingTab, Setting } from 'obsidian';
 import { Notice } from 'obsidian';
 import type { AudioStorage, CacheOwner, CacheStats, NoteCacheInfo } from '../core/cache/storage';
 import { getProvider } from '../core/providers/registry';
+import { bridgeAccountUrl } from '../core/providers/android-tts';
 import { AccountModal } from './account-modal';
 import { formatBytes } from '../util/format';
 import { t } from '../i18n';
@@ -151,7 +152,9 @@ export class VoiceAloudSettingTab extends PluginSettingTab {
       new Setting(root)
         .setName(acc.name || acc.id)
         .setDesc(
-          `${provider?.name ?? acc.providerId} · ${t('settings.default-voice')}: ${acc.voice}`,
+          provider?.androidBridge
+            ? `${provider.name} · ${bridgeAccountUrl(acc)}`
+            : `${provider?.name ?? acc.providerId} · ${t('settings.default-voice')}: ${acc.voice}`,
         )
         .addButton((b: ButtonComponent) =>
           b.setButtonText(t('settings.edit')).onClick(() => {
