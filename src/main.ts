@@ -74,6 +74,17 @@ export default class VoiceAloudPlugin extends Plugin {
     const raw = (await this.loadData()) as PersistedData | null;
     const { pregenQueue: queueData, resumePoints, ...settingsRaw } = raw ?? {};
     this.settings = Object.assign({}, DEFAULT_SETTINGS, settingsRaw);
+    // 安卓朗读桥支持已移除：清理旧账号，避免留下不可用的供应商。
+    const removedBridgeIds = new Set(
+      this.settings.accounts.filter((a) => a.providerId === 'android-tts').map((a) => a.id),
+    );
+    if (removedBridgeIds.size > 0) {
+      this.settings.accounts = this.settings.accounts.filter((a) => !removedBridgeIds.has(a.id));
+      for (const id of removedBridgeIds) delete this.settings.voiceByAccount[id];
+      if (this.settings.activeAccountId && removedBridgeIds.has(this.settings.activeAccountId)) {
+        this.settings.activeAccountId = this.settings.accounts[0]?.id ?? null;
+      }
+    }
     await this.loadVoiceCatalog();
 
     this.player = new Player({
@@ -84,8 +95,6 @@ export default class VoiceAloudPlugin extends Plugin {
       getNotePath: () => this.activeFile?.path ?? null,
       getNoteTitle: () => this.activeFile?.basename ?? '',
       onResumePointsChange: () => this.persistResumeDebounced(),
-      getBridgeAccount: () =>
-        this.settings.accounts.find((a) => getProvider(a.providerId)?.androidBridge) ?? null,
       getCloudPreload: () => this.settings.preloadCloudOnMobile === true,
     });
     this.player.setResumePoints(resumePoints);
@@ -119,6 +128,7 @@ export default class VoiceAloudPlugin extends Plugin {
       newId: () => randomId('task'),
     });
     this.queueWasRunning = this.queue.restore(queueData);
+    if (removedBridgeIds.size > 0) await this.saveData(this.buildPersistedData());
 
     this.panelHost = {
       settings: this.settings,

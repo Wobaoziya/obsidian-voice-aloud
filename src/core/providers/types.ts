@@ -74,8 +74,6 @@ export interface TtsProvider {
   readonly cacheRevision?: string;
   /** 播放面板音色显示名（voice id → 文案）。缺省时按音色 ID 格式化。 */
   readonly voiceLabels?: Readonly<Record<string, string>>;
-  /** 安卓朗读桥：由原生辅助应用调用系统 TextToSpeech，不产生音频字节。 */
-  readonly androidBridge?: boolean;
   readonly capabilities: ProviderCapabilities;
   /** 新账号的默认字段（不含 id/name）。 */
   defaults(): Partial<TtsAccountConfig>;

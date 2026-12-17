@@ -185,14 +185,6 @@ export const zh: Record<string, string> = {
   'account.tencent-region': '服务地域（Region，可选）',
   'account.tencent-region-desc':
     '默认 ap-guangzhou；可在语音合成控制台所在区域选择，如 ap-shanghai、ap-beijing',
-  'account.bridge-url': '朗读桥地址',
-  'account.bridge-url-desc':
-    '安卓手机上安装并打开「朗读桥」App 后保持运行；一般保持默认 http://127.0.0.1:8790',
-  'account.bridge-token': '朗读桥配对令牌',
-  'account.bridge-token-desc': '在朗读桥首页复制配对令牌（token）粘贴到这里',
-  'account.bridge-unavailable':
-    '无法连接朗读桥：请确认手机已安装并打开「朗读桥」App，且地址与配对令牌正确',
-  'account.bridge-error': '朗读桥系统语音出错',
   'account.azure-region': '服务区域（Region）',
   'account.azure-region-desc':
     'Azure 语音资源所在区域，如 eastus、eastasia、southeastasia；也可填完整地址',

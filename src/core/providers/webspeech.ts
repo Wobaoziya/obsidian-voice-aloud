@@ -24,7 +24,7 @@ export const webspeechProvider: TtsProvider = {
   ): void {
     const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined;
     if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
-      onError('当前环境没有 Web Speech 系统语音；Android 请使用「Android 系统 TTS（朗读桥）」');
+      onError('当前环境没有 Web Speech 系统语音（Android WebView 不支持 speechSynthesis）');
       return;
     }
     const u = new SpeechSynthesisUtterance(text);
