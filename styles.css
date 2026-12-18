@@ -946,35 +946,3 @@ body.is-mobile .va-mobile-bar .va-sb-icon svg {
   width: 18px;
   height: 18px;
 }
-
-/* 桌面端右侧栏标签条最右侧的 Voice Aloud 入口（打开面板选择音色）。 */
-.workspace-tab-header-container > .va-titlebar-voice-button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  align-self: center;
-  flex: 0 0 28px;
-  width: 28px;
-  height: 26px;
-  margin: 0 1px;
-  padding: 0;
-  border-radius: var(--radius-s);
-  color: var(--icon-color);
-  cursor: pointer;
-  -webkit-app-region: no-drag;
-}
-
-.workspace-tab-header-container > .va-titlebar-voice-button:hover {
-  color: var(--icon-color-hover);
-  background-color: var(--background-modifier-hover);
-}
-
-.workspace-tab-header-container > .va-titlebar-voice-button:focus-visible {
-  outline: 2px solid var(--text-accent);
-  outline-offset: -2px;
-}
-
-.workspace-tab-header-container > .va-titlebar-voice-button svg {
-  width: 18px;
-  height: 18px;
-}

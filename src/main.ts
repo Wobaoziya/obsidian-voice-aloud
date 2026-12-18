@@ -1,14 +1,4 @@
-import {
-  MarkdownView,
-  Notice,
-  Platform,
-  Plugin,
-  TFile,
-  TFolder,
-  WorkspaceLeaf,
-  debounce,
-  setIcon,
-} from 'obsidian';
+import { MarkdownView, Notice, Plugin, TFile, TFolder, WorkspaceLeaf, debounce } from 'obsidian';
 import { DEFAULT_SETTINGS, resolveActive, type VoiceAloudSettings } from './core/accounts';
 import {
   NoteHighlighter,
@@ -497,51 +487,12 @@ export default class VoiceAloudPlugin extends Plugin {
     );
 
     this.app.workspace.onLayoutReady(() => {
-      this.ensureTitlebarVoiceButton();
       void this.reloadActive(this.app.workspace.getActiveFile());
       this.syncQuickButtons();
       this.refreshMobileBarVisibility();
       this.watchMobileHome();
       if (this.queueWasRunning && this.settings.autoResumeQueue) this.queue.start();
     });
-    // 右侧栏标签页会随布局重绘；重绘后补回标题栏里的 Voice Aloud 入口。
-    this.registerEvent(
-      this.app.workspace.on('layout-change', () => this.ensureTitlebarVoiceButton()),
-    );
-  }
-
-  /**
-   * 桌面端：在右侧栏标签条的最右侧（窗口控制按钮左边）放一个音频线按钮，
-   * 点击打开 Voice Aloud 面板，面板内即可选择账号/音色。手机上不需要。
-   */
-  private ensureTitlebarVoiceButton(): void {
-    if (!Platform.isDesktopApp) return;
-    const header =
-      document.querySelector<HTMLElement>(
-        '.workspace-split.mod-right-split .workspace-tabs.mod-active > .workspace-tab-header-container',
-      ) ??
-      document.querySelector<HTMLElement>(
-        '.workspace-split.mod-right-split > .workspace-tabs > .workspace-tab-header-container',
-      );
-    if (!header || header.querySelector(':scope > .va-titlebar-voice-button')) return;
-
-    const button = header.createDiv('clickable-icon va-titlebar-voice-button');
-    button.setAttribute('aria-label', t('player.voice-picker'));
-    button.setAttribute('role', 'button');
-    button.setAttribute('tabindex', '0');
-    button.setAttribute('data-tooltip-position', 'bottom');
-    setIcon(button, 'audio-lines');
-    button.addEventListener('click', () => void this.activateView());
-    button.addEventListener('keydown', (ev: KeyboardEvent) => {
-      if (ev.key !== 'Enter' && ev.key !== ' ') return;
-      ev.preventDefault();
-      void this.activateView();
-    });
-
-    const spacer = header.querySelector<HTMLElement>(':scope > .workspace-tab-header-spacer');
-    if (spacer) header.insertBefore(button, spacer);
-    else header.appendChild(button);
-    this.register(() => button.remove());
   }
 
   async togglePointRead(): Promise<void> {
