@@ -38,6 +38,7 @@ export const zh: Record<string, string> = {
   'player.rate': '语速',
   'player.account': '账号',
   'player.voice': '音色',
+  'player.voice-picker': '打开 Voice Aloud 选择音色',
   'player.system-voice': '系统语音（离线）',
   'player.prev': '上一句',
   'player.next': '下一句',
