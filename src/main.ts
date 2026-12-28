@@ -450,6 +450,7 @@ export default class VoiceAloudPlugin extends Plugin {
       this.app.workspace.on('layout-change', () => {
         this.pointRead.handleContextChange();
         wrapDebounced();
+        this.refreshMobileBarVisibility();
       }),
     );
     this.registerEvent(
@@ -509,11 +510,12 @@ export default class VoiceAloudPlugin extends Plugin {
     this.refreshMobileBarVisibility();
   }
 
-  /** 移动端悬浮条只停在笔记页：空标签页、设置/面板等视图上不悬浮。 */
+  /** 移动端悬浮条只在整页阅读模式显示：编辑视图、空标签页、设置/面板等都不显示。 */
   private refreshMobileBarVisibility(): void {
     if (!this.mobileButtons) return;
-    const onNote = !!this.app.workspace.getActiveViewOfType(MarkdownView);
-    this.mobileButtons.setVisible(this.settings.quickActions && onNote);
+    const active = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const readingMode = active?.getMode() === 'preview';
+    this.mobileButtons.setVisible(this.settings.quickActions && readingMode);
     this.updateMobileBarOffset();
   }
 
